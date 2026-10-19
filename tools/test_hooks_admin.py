@@ -46,6 +46,17 @@ class TestState(unittest.TestCase):
             assert (Path(d) / "settings.json.esp32bak").read_text(encoding="utf-8") == '{"a":1}'
 
 
+from tools.hooks_admin import claude_code as cc_mod
+
+
+def _cc_ours(h: dict) -> bool:
+    return cc_mod._is_ours({"hooks": [h]})
+
+
+def _cc_item_ours(it: dict) -> bool:
+    return cc_mod._is_ours(it)
+
+
 def _fake_homes(d: Path):
     return {"claude-code": d / "cc_home", "codex": d / "cx_home"}
 
@@ -76,7 +87,7 @@ class TestClaudeCodeInstall(unittest.TestCase):
             # 我们的 hook 已加(三事件)
             for ev in base.EVENTS:
                 arr = data["hooks"][ev]
-                assert any("hook_dispatch.py" in hh["command"]
+                assert any(_cc_ours(hh)
                            for it in arr for hh in it["hooks"]), (ev, arr)
             # 备份已建
             assert settings.with_name("settings.json.esp32bak").exists()
@@ -84,6 +95,24 @@ class TestClaudeCodeInstall(unittest.TestCase):
             stt = hooks_admin.status(agents, st)["claude-code"]
             assert stt.installed and stt.enabled, stt
             assert set(stt.events) == set(base.EVENTS), stt.events
+
+
+class TestClaudeCodeExecForm(unittest.TestCase):
+    def test_install_writes_exec_form_and_replaces_legacy_shell_entry(self):
+        with tempfile.TemporaryDirectory() as d:
+            d = Path(d)
+            settings = d / "cc_home" / ".claude" / "settings.json"
+            settings.parent.mkdir(parents=True)
+            legacy = r'"C:\py.exe" "D:\x\tools\hook_dispatch.py" stop claude-code'
+            settings.write_text(json.dumps({"hooks": {"Stop": [
+                {"hooks": [{"type": "command", "command": legacy}]}]}}), encoding="utf-8")
+            agents = hooks_admin.build_agents(_fake_homes(d))
+            hooks_admin.install(agents, state_mod.State(d / "state.json"), "claude-code")
+            stop = json.loads(settings.read_text(encoding="utf-8"))["hooks"]["Stop"]
+            assert len(stop) == 1, stop                      # legacy entry replaced, not duplicated
+            h = stop[0]["hooks"][0]
+            assert h["command"] == sys.executable, h
+            assert h["args"][0].endswith("hook_dispatch.py") and h["args"][1:] == ["stop", "claude-code"], h
 
 
 class TestSoftDisableEnable(unittest.TestCase):
@@ -103,7 +132,7 @@ class TestSoftDisableEnable(unittest.TestCase):
             # 手改我们的 Stop 条目(模拟用户调了 timeout),验证软禁用保留
             data = json.loads(settings.read_text(encoding="utf-8"))
             for it in data["hooks"]["Stop"]:
-                if any("hook_dispatch.py" in h["command"] for h in it["hooks"]):
+                if _cc_item_ours(it):
                     it["hooks"][0]["timeout"] = 99
             settings.write_text(json.dumps(data), encoding="utf-8")
 
@@ -121,7 +150,7 @@ class TestSoftDisableEnable(unittest.TestCase):
             data = json.loads(settings.read_text(encoding="utf-8"))
             # 手改的 timeout=99 被原样恢复(软禁用保留手改)
             stop_ours = [it for it in data["hooks"]["Stop"]
-                         if any("hook_dispatch.py" in h["command"] for h in it["hooks"])]
+                         if _cc_item_ours(it)]
             assert stop_ours and stop_ours[0]["hooks"][0].get("timeout") == 99, stop_ours
 
 

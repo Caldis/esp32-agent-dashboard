@@ -136,41 +136,8 @@ _INTERMEDIARY_EXES = {
 
 def _win_process_table() -> dict:
     """pid -> (ppid, exe_lower) for all processes (Toolhelp32 snapshot)."""
-    import ctypes
-    from ctypes import wintypes
-
-    class PROCESSENTRY32W(ctypes.Structure):
-        _fields_ = [
-            ("dwSize", wintypes.DWORD),
-            ("cntUsage", wintypes.DWORD),
-            ("th32ProcessID", wintypes.DWORD),
-            ("th32DefaultHeapID", ctypes.c_size_t),   # ULONG_PTR
-            ("th32ModuleID", wintypes.DWORD),
-            ("cntThreads", wintypes.DWORD),
-            ("th32ParentProcessID", wintypes.DWORD),
-            ("pcPriClassBase", ctypes.c_long),
-            ("dwFlags", wintypes.DWORD),
-            ("szExeFile", ctypes.c_wchar * 260),
-        ]
-
-    k32 = ctypes.WinDLL("kernel32", use_last_error=True)
-    TH32CS_SNAPPROCESS = 0x2
-    INVALID_HANDLE = ctypes.c_void_p(-1).value
-    snap = k32.CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0)
-    if snap in (0, INVALID_HANDLE):
-        return {}
-    table: dict = {}
-    try:
-        ent = PROCESSENTRY32W()
-        ent.dwSize = ctypes.sizeof(PROCESSENTRY32W)
-        ok = k32.Process32FirstW(snap, ctypes.byref(ent))
-        while ok:
-            table[int(ent.th32ProcessID)] = (
-                int(ent.th32ParentProcessID), ent.szExeFile.lower())
-            ok = k32.Process32NextW(snap, ctypes.byref(ent))
-    finally:
-        k32.CloseHandle(snap)
-    return table
+    from bridge_lifetime import process_table
+    return process_table()
 
 
 def _agent_pid_from_table(table: dict, start_pid: int) -> int:
@@ -216,6 +183,32 @@ def _find_agent_pid() -> int:
         return 0
     except Exception:  # noqa: BLE001 - liveness is best-effort, never block CC
         return 0
+
+
+# The host pid is fixed for a session's lifetime, but the ancestor walk costs a
+# full process snapshot (~30 ms on Windows) — too much for every tool call.
+# Cache it per session in the state file. SessionStart always recomputes: a
+# `--resume` keeps the session id but runs in a NEW host process.
+_PID_CACHE_MAX = 16
+_PID_REFRESH_EVENTS = {"session_start", "user_prompt_submit"}
+
+
+def _agent_pid(state: dict, event_type: str, sid: str) -> int:
+    pids = state.get("pids")
+    if not isinstance(pids, dict):
+        pids = {}
+    if sid and event_type not in _PID_REFRESH_EVENTS:
+        cached = pids.get(sid)
+        if isinstance(cached, int) and cached > 0:
+            return cached
+    pid = _find_agent_pid()
+    if sid and pid > 0:
+        pids.pop(sid, None)
+        pids[sid] = pid                         # dicts keep insertion order
+        while len(pids) > _PID_CACHE_MAX:
+            pids.pop(next(iter(pids)))
+        state["pids"] = pids
+    return pid
 
 
 # Targeted debug mode. If $TEMP/hook_dispatch_target.json exists, it scopes which
@@ -302,17 +295,34 @@ def _bridge_script() -> str:
 
 
 def _spawn_bridge() -> bool:
-    """Launch ``claude_buddy_bridge.py serve`` fully detached. The bridge reads
+    """Launch ``claude_buddy_bridge.py serve`` without a console. The bridge reads
     its own port/config from ~/.claude-buddy/config.toml (COM9 default), so we
-    pass no transport args. Returns True if the spawn call itself succeeded."""
+    pass no transport args. Windows Desktop descendants follow the Desktop
+    owner's lifetime; standalone CLI/manual daemons remain independent.
+    Returns True if the spawn call itself succeeded."""
     script = _bridge_script()
     if not os.path.exists(script):
         return False
+    cmd = [sys.executable, script, "serve"]
+    if os.name == "nt":
+        # Detaching from the console does NOT detach from an AppX silo.
+        # Bind a Desktop-launched daemon to the outer Desktop process so it
+        # cannot pin an obsolete package after that process exits for update.
+        try:
+            from bridge_lifetime import desktop_owner
+            table = _win_process_table()
+            if os.getpid() not in table:
+                return False  # Cannot establish ownership: do not orphan a daemon.
+            owner = desktop_owner(table, os.getpid())
+            if owner:
+                cmd += ["--desktop-owner-pid", str(owner)]
+        except Exception as e:
+            _dlog(f"cannot determine bridge lifetime: {e}")
+            return False
     try:
         logf = open(_AUTOSTART_LOG, "ab")
     except OSError:
         logf = subprocess.DEVNULL
-    cmd = [sys.executable, script, "serve"]
     kwargs: dict = dict(
         stdin=subprocess.DEVNULL, stdout=logf, stderr=logf, close_fds=True,
     )
@@ -502,6 +512,9 @@ def _read_turn_output_tokens(transcript_path: str) -> int:
             data = f.read()
     except OSError:
         return 0
+    # CC writes one line per content block (thinking / text / tool_use), each
+    # repeating the same message id + usage — count every message id once.
+    seen: set = set()
     total = 0
     for ln in reversed(data.decode("utf-8", errors="replace").splitlines()):
         ln = ln.strip()
@@ -518,7 +531,13 @@ def _read_turn_output_tokens(transcript_path: str) -> int:
                 continue               # tool output, not a turn boundary
             break                      # real user prompt → turn boundary
         if role == "assistant":
-            usage = (rec.get("message") or {}).get("usage") or {}
+            msg = rec.get("message") or {}
+            mid = msg.get("id")
+            if mid:
+                if mid in seen:
+                    continue
+                seen.add(mid)
+            usage = msg.get("usage") or {}
             total += int(usage.get("output_tokens") or 0)
     return total
 
@@ -529,7 +548,11 @@ def _enrich_stop(payload: dict, event_type: str) -> None:
     if event_type != "stop":
         return
     transcript_path = payload.get("transcript_path") or ""
-    last_text = _read_last_assistant_text(transcript_path)
+    # CC hands Stop the final text directly; the transcript tail-read is only
+    # the fallback for older CC builds that don't send it.
+    last_text = payload.get("last_assistant_message") or ""
+    if not isinstance(last_text, str) or not last_text.strip():
+        last_text = _read_last_assistant_text(transcript_path)
     if last_text and "last_assistant_text" not in payload:
         payload["last_assistant_text"] = last_text
     ds = _extract_dash_state(last_text)
@@ -609,8 +632,9 @@ def main(argv: list[str]) -> int:
         return _passthrough()
 
     # Liveness pid — attached only when we're actually about to forward
-    # (the ancestor walk costs ~1-3 ms; skip it on the fast-fail paths above).
-    payload.setdefault("agent_pid", _find_agent_pid())
+    # (skip it on the fast-fail paths above); cached per session.
+    payload.setdefault("agent_pid", _agent_pid(state, event_type,
+                                               str(payload.get("session_id", ""))))
 
     outcome, line = _forward(payload, read_timeout)
 

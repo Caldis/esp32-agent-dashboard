@@ -35,6 +35,7 @@ import sys
 import threading
 import time
 import uuid
+from contextlib import ExitStack
 from dataclasses import dataclass, field
 from datetime import date
 from pathlib import Path
@@ -2154,7 +2155,13 @@ class _Handler(socketserver.StreamRequestHandler):
 
 class _ThreadedTCPServer(socketserver.ThreadingMixIn, socketserver.TCPServer):
     daemon_threads = True
-    allow_reuse_address = True
+    allow_reuse_address = os.name != "nt"
+
+    def server_bind(self):
+        # Windows SO_REUSEADDR permits another listener to bind the same port.
+        if os.name == "nt":
+            self.socket.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
+        super().server_bind()
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -2395,73 +2402,84 @@ def bridge_already_running(listen: str, *, timeout: float = 1.0) -> bool:
 
 
 def cmd_serve(args) -> int:
+    from bridge_instance import instance_lock
+    from bridge_lifetime import current_desktop_owner, watch_owner
+    # Cover both hook autostart and manual invocations inside Desktop tools.
+    owner = getattr(args, "desktop_owner_pid", 0) or current_desktop_owner()
+    watch_owner(owner)
     settings = build_settings(args)
+    with instance_lock(settings.listen) as acquired:
+        if not acquired:
+            print(f"[bridge] another instance is starting or serving {settings.listen}; "
+                  "exiting", flush=True)
+            return 0
+        # Compatibility with a still-running older bridge without the OS lock.
+        if bridge_already_running(settings.listen):
+            print(f"[bridge] another instance already serving {settings.listen}; "
+                  "exiting", flush=True)
+            return 0
+        return _serve_instance(args, settings)
 
-    # Single-instance guard. hook_dispatch auto-starts a bridge whenever it
-    # can't reach one; several concurrent hooks (or a manual run on top of an
-    # auto-started one) would otherwise race for COM9. If a live bridge already
-    # owns this listen address, step aside cleanly.
-    if bridge_already_running(settings.listen):
-        print(f"[bridge] another instance already serving {settings.listen}; "
-              f"exiting", flush=True)
-        return 0
 
-    bridge, pusher, publisher, registry, health, setup_state, weather = _build_stack(settings)
+def _serve_instance(args, settings) -> int:
+    with ExitStack() as cleanup:
+        host, port_s = settings.listen.rsplit(":", 1)
+        server = _ThreadedTCPServer((host, int(port_s)), _Handler, bind_and_activate=False)
+        cleanup.callback(server.server_close)
+        # Fail on an occupied port before opening serial or starting workers.
+        server.server_bind()
+        bridge, pusher, publisher, registry, health, setup_state, weather = _build_stack(settings)
+        cleanup.callback(pusher.close)
+        cleanup.callback(weather.stop)
+        health_poller = HealthPoller(pusher=pusher, period_s=settings.health_poll_s)
+        cleanup.callback(health_poller.stop)
+        cleanup.callback(publisher.stop)
 
-    if not settings.dry_run:
-        ok = pusher.open_with_retry(retry_total_s=30.0, retry_every_s=2.0)
-        if not ok:
-            print("[bridge] could not open transport after 30s; continuing in degraded mode",
-                  file=sys.stderr)
-        else:
-            push_initial_config_and_time(pusher, settings, state=setup_state)
+        if not settings.dry_run:
+            ok = pusher.open_with_retry(retry_total_s=30.0, retry_every_s=2.0)
+            if not ok:
+                print("[bridge] could not open transport after 30s; continuing in degraded mode",
+                      file=sys.stderr)
+            else:
+                push_initial_config_and_time(pusher, settings, state=setup_state)
 
-    publisher.start()
-    health_poller = HealthPoller(pusher=pusher, period_s=settings.health_poll_s)
-    if not settings.dry_run:
-        health_poller.start()
-    if settings.weather_enabled:
-        weather.start()
+        _Handler.bridge = bridge
+        server.server_activate()
+        publisher.start()
+        if not settings.dry_run:
+            health_poller.start()
+        if settings.weather_enabled:
+            weather.start()
 
-    host, port_s = settings.listen.split(":")
-    port = int(port_s)
-    _Handler.bridge = bridge
-    server = _ThreadedTCPServer((host, port), _Handler)
+        print(
+            f"[bridge] v1 serving listen={host}:{port_s} | dry_run={settings.dry_run} | "
+            f"transport={settings.port_kind}:{settings.port} | "
+            f"throttle={settings.throttle_ms}ms keepalive={settings.keepalive_ms}ms "
+            f"perm_timeout={settings.permission_timeout_s}s",
+            flush=True,
+        )
 
-    print(
-        f"[bridge] v1 serving listen={host}:{port} | dry_run={settings.dry_run} | "
-        f"transport={settings.port_kind}:{settings.port} | "
-        f"throttle={settings.throttle_ms}ms keepalive={settings.keepalive_ms}ms "
-        f"perm_timeout={settings.permission_timeout_s}s",
-        flush=True,
-    )
+        if args.stdin:
+            def _stdin_loop():
+                for line in sys.stdin:
+                    line = line.strip()
+                    if not line:
+                        continue
+                    try:
+                        raw = json.loads(line)
+                    except json.JSONDecodeError as e:
+                        print(f"[bridge] stdin bad json: {e}", file=sys.stderr)
+                        continue
+                    resp = bridge.handle(raw)
+                    print(json.dumps(resp), flush=True)
+            threading.Thread(target=_stdin_loop, daemon=True, name="stdin-loop").start()
 
-    if args.stdin:
-        def _stdin_loop():
-            for line in sys.stdin:
-                line = line.strip()
-                if not line:
-                    continue
-                try:
-                    raw = json.loads(line)
-                except json.JSONDecodeError as e:
-                    print(f"[bridge] stdin bad json: {e}", file=sys.stderr)
-                    continue
-                resp = bridge.handle(raw)
-                print(json.dumps(resp), flush=True)
-        threading.Thread(target=_stdin_loop, daemon=True, name="stdin-loop").start()
-
-    try:
-        server.serve_forever()
-    except KeyboardInterrupt:
-        print("\n[bridge] stopping...", flush=True)
-    finally:
-        publisher.stop()
-        health_poller.stop()
-        weather.stop()
-        pusher.close()
-        stats = pusher.timing_stats()
-        print(f"[bridge] push timing: {stats}", flush=True)
+        try:
+            server.serve_forever()
+        except KeyboardInterrupt:
+            print("\n[bridge] stopping...", flush=True)
+    stats = pusher.timing_stats()
+    print(f"[bridge] push timing: {stats}", flush=True)
     return 0
 
 
@@ -2734,6 +2752,8 @@ def main(argv: list[str] | None = None) -> int:
     _add_v1_flags(p_serve)
     p_serve.add_argument("--stdin", action="store_true",
                          help="also accept JSONL events on stdin")
+    p_serve.add_argument("--desktop-owner-pid", type=int, default=0,
+                         help="exit when this Windows Claude Desktop process exits")
 
     p_send = sub.add_parser("send", help="forward one event to a running bridge")
     p_send.add_argument("--listen", default=f"{DEFAULT_LISTEN_HOST}:{DEFAULT_LISTEN_PORT}")

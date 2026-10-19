@@ -15,7 +15,10 @@ def _matcher_for(event: str) -> str | None:
 
 
 def _is_ours(item: dict) -> bool:
-    return any(MARK in (h.get("command") or "") for h in item.get("hooks", []))
+    # exec 形式把脚本路径放在 args 里;旧的 shell 形式在 command 里,两种都认。
+    return any(MARK in (h.get("command") or "")
+               or any(MARK in str(a) for a in (h.get("args") or []))
+               for h in item.get("hooks", []))
 
 
 class ClaudeCodeAdapter:
@@ -59,21 +62,23 @@ class ClaudeCodeAdapter:
                     break
         return (bool(found), found)
 
-    def _entry(self, event: str, command: str) -> dict:
-        node = {"hooks": [{"type": "command", "command": command}]}
+    def _entry(self, event: str) -> dict:
+        node = {"hooks": [{"type": "command",
+                           **base.exec_form(base.hook_dispatch_path(), event, self.kind)}]}
         m = _matcher_for(event)
         if m is not None:
             node = {"matcher": m, **node}
         return node
 
     def install(self, scope: str, command_for: Callable[[str], str]) -> dict:
+        # command_for 只服务只认命令字符串的 agent(Codex);Claude Code 写 exec 形式。
         data = self._read(scope)
         hooks = data.setdefault("hooks", {})
         written: dict = {}
         for ev in base.EVENTS:
             arr = hooks.setdefault(ev, [])
             arr[:] = [it for it in arr if not _is_ours(it)]   # 去掉旧的我们的
-            entry = self._entry(ev, command_for(ev))
+            entry = self._entry(ev)
             arr.append(entry)
             written[ev] = entry
         self._write(scope, data)

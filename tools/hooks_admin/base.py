@@ -32,6 +32,13 @@ def command_line(hook_dispatch: Path, event: str, kind: str) -> str:
     return f'"{sys.executable}" "{hook_dispatch}" {EVENT_SNAKE[event]} {kind}'
 
 
+def exec_form(hook_dispatch: Path, event: str, kind: str) -> dict:
+    """Claude Code exec 形式:command 是 exe、args 是参数表,不经 shell 直接起进程。
+    shell 形式在 Windows 上会先起 Git Bash 再起 python,实测每次 hook 多 ~60 ms。"""
+    return {"command": sys.executable,
+            "args": [str(hook_dispatch), EVENT_SNAKE[event], kind]}
+
+
 @dataclass
 class AgentHookStatus:
     kind: str

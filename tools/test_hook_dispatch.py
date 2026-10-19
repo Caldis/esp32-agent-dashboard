@@ -249,6 +249,55 @@ def test_note_silent_when_no_message():
     assert hook_dispatch._note(st, "online", "") == ""
 
 
+# ── token dedup / Stop enrichment / agent-pid cache ─────────────────────────
+
+def test_turn_tokens_dedups_split_message_records():
+    """CC writes one JSONL line per content block (thinking / text / tool_use),
+    each repeating the SAME message id + usage. Summing lines over-counted
+    ~2.7x on a real transcript; count each message id once."""
+    u = {"output_tokens": 476}
+    p = _write_jsonl([
+        {"type": "user", "message": {"role": "user", "content": "go"}},
+        {"type": "assistant", "message": {"id": "m1", "usage": u, "content": [{"type": "thinking"}]}},
+        {"type": "assistant", "message": {"id": "m1", "usage": u, "content": [{"type": "tool_use"}]}},
+        {"type": "user", "message": {"content": [{"type": "tool_result", "content": "x"}]}},
+        {"type": "assistant", "message": {"id": "m2", "usage": {"output_tokens": 30}, "content": [{"type": "text"}]}},
+    ])
+    try:
+        assert hook_dispatch._read_turn_output_tokens(p) == 506
+    finally:
+        os.remove(p)
+
+
+def test_enrich_stop_prefers_last_assistant_message():
+    """CC now hands Stop the final text directly; don't re-parse the transcript."""
+    payload = {"last_assistant_message": "done\n<dash-state>\nsummary: ok\noptions:\n- a\n</dash-state>",
+               "transcript_path": ""}
+    hook_dispatch._enrich_stop(payload, "stop")
+    assert payload["last_assistant_text"].startswith("done")
+    assert payload["dash_state"] == {"summary": "ok", "options": ["a"]}
+
+
+def test_agent_pid_cached_per_session(monkeypatch):
+    calls = []
+    monkeypatch.setattr(hook_dispatch, "_find_agent_pid", lambda: calls.append(1) or 4242)
+    st: dict = {}
+    assert hook_dispatch._agent_pid(st, "pre_tool_use", "s1") == 4242
+    assert hook_dispatch._agent_pid(st, "post_tool_use", "s1") == 4242
+    assert len(calls) == 1                       # second event served from cache
+    # resume keeps the session id but runs in a NEW host process → recompute
+    hook_dispatch._agent_pid(st, "session_start", "s1")
+    assert len(calls) == 2
+
+
+def test_agent_pid_cache_bounded(monkeypatch):
+    monkeypatch.setattr(hook_dispatch, "_find_agent_pid", lambda: 7)
+    st: dict = {}
+    for i in range(50):
+        hook_dispatch._agent_pid(st, "pre_tool_use", f"s{i}")
+    assert len(st["pids"]) <= hook_dispatch._PID_CACHE_MAX
+
+
 if __name__ == "__main__":
     for name, fn in sorted(globals().items()):
         if name.startswith("test_") and callable(fn):

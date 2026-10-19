@@ -466,6 +466,30 @@ dot). After `offline_clock_min` minutes of silence (config, default 5,
 0 disables) the device retreats to the clock scene, suppressing any
 stale awaiting takeover; reconnect re-fires it from the fresh snapshot.
 
+### Hook cost & correctness (measured 2026-10-19)
+Every tool call runs TWO hooks (pre + post), so per-hook overhead is paid
+constantly. Median per hook on the X870E box: shell-form + full process walk
+179 ms → exec-form + cached pid 82 ms (python startup ~95 ms is the floor;
+the bridge round-trip itself is ~6 ms).
+- Claude Code entries MUST be exec form (`"command": <python.exe>`,
+  `"args": [hook_dispatch.py, <event>, <kind>]`). Shell form spawns Git Bash
+  first (+~60 ms). `hooks_admin` writes exec form; `_is_ours` matches the
+  script path in `command` OR `args`, so legacy entries get replaced.
+- `agent_pid` is cached per session in the state file (the Toolhelp walk is
+  ~30 ms). SessionStart / UserPromptSubmit always recompute: `--resume`
+  keeps the session id but runs in a new host process.
+- Stop tokens: CC writes one transcript line PER CONTENT BLOCK, each repeating
+  the same `message.id` + `usage`. Count each id once — summing lines
+  over-counted ~2.7x on a real transcript.
+- Stop text: prefer the payload's `last_assistant_message`; transcript
+  tail-read is only the fallback for old CC builds.
+- Never send fake session ids to the LIVE bridge while benchmarking: they
+  become phantom sessions pinned to your own (alive) agent pid. Clean up with
+  a `session_end` per fake id.
+- Next lever (not done): CC supports `"type": "http"` hooks (POST straight to
+  a local server, zero process spawn). Needs an HTTP endpoint in the bridge;
+  keep one command hook on SessionStart for autostart + agent pid.
+
 ### Flashing (COM9 contention with autostart)
 USE THE WRAPPER: `pwsh tools/dev_flash.ps1` does the whole dance in one
 shot -- hook cooldown, bridge kill, `esp-harness cycle` (with PYTHONUTF8=1),

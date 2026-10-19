@@ -200,6 +200,16 @@ each (`session_start`, `user_prompt_submit`, `pre_tool_use`,
 a dead bridge can never stall your Claude Code session. Codex CLI goes
 through `tools/codex_wrapper.py` (it has no hook system).
 
+On Windows, a bridge launched inside Claude Desktop follows that Desktop
+process's lifetime, including manual launches from its tools. This prevents
+an orphaned bridge from retaining the old AppX container after an update.
+A bridge launched independently from a terminal remains independent.
+Concurrent starts acquire an OS-backed lock before device initialization;
+only one instance per listen address proceeds. Locks are released even on
+forced process exit. Device disconnects still use the existing retry and
+resynchronization behavior. Run `python -m pytest tools/test_bridge_instance.py
+tools/test_bridge_lifetime.py` for the lifecycle/concurrency regression tests.
+
 **No board?** The tokeniser-exact TCP mock lets you run everything but
 the glass:
 
