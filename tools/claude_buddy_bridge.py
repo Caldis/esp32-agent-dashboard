@@ -492,6 +492,10 @@ class SessionRegistry:
     def __init__(self) -> None:
         self._lock = threading.RLock()
         self._sessions: dict[str, AgentSession] = {}
+        self._telemetry_hub = None
+
+    def set_telemetry_hub(self, hub) -> None:
+        self._telemetry_hub = hub
 
     @staticmethod
     def _key(kind: str, session_id: str) -> str:
@@ -721,6 +725,22 @@ class SessionRegistry:
         with self._lock:
             agents = [s.as_dict() for s in self._sessions.values()]
 
+        hub = self._telemetry_hub
+        if hub is not None:
+            from telemetry import short_model_name
+            for a in agents:
+                prof = hub.session_profile(a["kind"], a["session_id"])
+                if prof is not None:
+                    sm = short_model_name(prof.model)
+                    if sm:
+                        a["model"] = sm
+                    if prof.ctx_pct > 0:
+                        a["ctx"] = prof.ctx_pct
+                    if prof.subagents > 0:
+                        a["sub"] = prof.subagents
+                    if prof.last_asset:
+                        a["asset"] = prof.last_asset[:22]
+
         total = len(agents)
         running = sum(1 for a in agents if a["status"] == "running")
         waiting = sum(1 for a in agents if a["status"] == "waiting")
@@ -830,12 +850,17 @@ class SessionRegistry:
         # (a status="waiting" agent without awaiting_kind is droppable in Step 4
         # yet was counted in totals.waiting).
         fa = snap["agents"]
+        final_tokens_today = sum(a.get("tokens_today", 0) for a in fa)
+        if hub is not None and hub.last_usage is not None:
+            hub_today = hub.last_usage.tok_in + hub.last_usage.tok_out
+            if hub_today > final_tokens_today:
+                final_tokens_today = hub_today
         snap["totals"] = {
             "total":   len(fa),
             "running": sum(1 for a in fa if a.get("status") == "running"),
             "waiting": sum(1 for a in fa if a.get("status") == "waiting"),
             "tokens":       sum(a.get("tokens", 0) for a in fa),
-            "tokens_today": sum(a.get("tokens_today", 0) for a in fa),
+            "tokens_today": final_tokens_today,
         }
         return snap
 
@@ -1750,6 +1775,73 @@ DANGEROUS_BASH_RE = re.compile(
 )
 
 
+
+class UsagePoller(threading.Thread):
+    """Cross-cutting multi-agent telemetry poller (v8.0).
+
+    Reads Claude Code, Codex, Antigravity native transcripts and United Memory
+    via tools.telemetry.TelemetryHub, pushes compact `dash usage` frames on
+    change and on device reconnect, and enriches live snapshot slots with
+    model / context % / active skill or MCP asset.
+    """
+
+    def __init__(self, *, pusher: DevicePusher, registry: SessionRegistry,
+                 period_s: float = 15.0, hub=None) -> None:
+        super().__init__(daemon=True, name="usage-poller")
+        self.pusher = pusher
+        self.registry = registry
+        self.period_s = max(5.0, float(period_s))
+        self._stop = threading.Event()
+        self._lock = threading.Lock()
+        self._cached: Optional[dict] = None
+        self._hub = hub
+        if hub is not None:
+            self.registry.set_telemetry_hub(hub)
+
+    def _ensure_hub(self):
+        if self._hub is None:
+            try:
+                from telemetry import TelemetryHub
+                self._hub = TelemetryHub()
+                self.registry.set_telemetry_hub(self._hub)
+            except Exception as e:
+                print(f"[bridge] telemetry hub init failed: {e}", file=sys.stderr)
+        return self._hub
+
+    def stop(self) -> None:
+        self._stop.set()
+
+    def push_cached(self) -> None:
+        with self._lock:
+            payload = self._cached
+        if payload:
+            self.pusher.push("usage", payload)
+
+    def poll_once(self, *, force_push: bool = False) -> Optional[dict]:
+        hub = self._ensure_hub()
+        if hub is None:
+            return None
+        try:
+            wire = hub.poll().to_wire_dict()
+        except Exception as e:
+            print(f"[bridge] usage poll failed: {e}", file=sys.stderr)
+            return None
+        changed = False
+        with self._lock:
+            if wire != self._cached:
+                self._cached = wire
+                changed = True
+        if changed or force_push:
+            self.pusher.push("usage", wire)
+        return wire
+
+    def run(self) -> None:
+        # Initial push shortly after startup so device gets live profile fast
+        self.poll_once(force_push=True)
+        while not self._stop.wait(self.period_s):
+            self.poll_once()
+
+
 def looks_like_permission_required(event: dict) -> bool:
     if event.get("permission_required") is True:
         return True
@@ -2330,6 +2422,7 @@ def _build_stack(settings: Settings):
         # a push FAILED while disconnected, not a clean reboot.
         push_initial_config_and_time(pusher, settings, force=True, state=setup_state)
         weather.push_cached()      # weather has no keepalive either (v4.9)
+        usage_poller.push_cached()
         publisher.force_push()
         # Belt & braces (the --:-- incident): when this fires because the
         # device just REBOOTED, the push above can land mid-boot — the lines
@@ -2342,6 +2435,7 @@ def _build_stack(settings: Settings):
             push_initial_config_and_time(pusher, settings, force=True,
                                          state=setup_state)
             weather.push_cached()
+            usage_poller.push_cached()
             publisher.force_push()
         t = threading.Timer(3.0, _late_resync)
         t.daemon = True
@@ -2370,6 +2464,8 @@ def _build_stack(settings: Settings):
         provider=settings.weather_provider,
         location_key=settings.weather_location_key,
     )
+    usage_poller = UsagePoller(pusher=pusher, registry=registry)
+    weather._usage_poller = usage_poller  # attached to avoid changing _build_stack tuple
     bridge = Bridge(
         registry=registry,
         pusher=pusher,
@@ -2431,6 +2527,9 @@ def _serve_instance(args, settings) -> int:
         bridge, pusher, publisher, registry, health, setup_state, weather = _build_stack(settings)
         cleanup.callback(pusher.close)
         cleanup.callback(weather.stop)
+        usage_poller = getattr(weather, "_usage_poller", None)
+        if usage_poller is not None:
+            cleanup.callback(usage_poller.stop)
         health_poller = HealthPoller(pusher=pusher, period_s=settings.health_poll_s)
         cleanup.callback(health_poller.stop)
         cleanup.callback(publisher.stop)
@@ -2450,6 +2549,8 @@ def _serve_instance(args, settings) -> int:
             health_poller.start()
         if settings.weather_enabled:
             weather.start()
+        if usage_poller is not None and not settings.dry_run:
+            usage_poller.start()
 
         print(
             f"[bridge] v1 serving listen={host}:{port_s} | dry_run={settings.dry_run} | "
