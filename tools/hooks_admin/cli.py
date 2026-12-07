@@ -15,6 +15,8 @@ def _agents_and_state(args):
         homes["claude-code"] = args.cc_home
     if args.codex_home:
         homes["codex"] = args.codex_home
+    if args.agy_home:
+        homes["antigravity"] = args.agy_home
     agents = build_agents(homes)
     st_path = Path(args.state) if args.state else state_mod.default_state_path()
     return agents, state_mod.State(st_path)
@@ -32,13 +34,14 @@ def main(argv: list[str] | None = None) -> int:
     except Exception:
         pass
     p = argparse.ArgumentParser(prog="hooks_admin",
-                                description="管理 CC/Codex 上报 hook 的安装与启用")
+                                description="管理 CC/Codex/Antigravity 上报 hook 的安装与启用")
     p.add_argument("action", choices=["status", "install", "enable", "disable"])
-    p.add_argument("--agent", choices=["claude-code", "codex", "all"], default="all")
+    p.add_argument("--agent", choices=["claude-code", "codex", "antigravity", "all"], default="all")
     p.add_argument("--scope", default="user")  # 本阶段仅 user;不设 choices 以免后续阶段报错
     p.add_argument("--json", action="store_true")
     p.add_argument("--cc-home", default=None, help="覆盖 CC home(测试用)")
     p.add_argument("--codex-home", default=None, help="覆盖 Codex home(测试用)")
+    p.add_argument("--agy-home", default=None, help="覆盖 Antigravity home(测试用)")
     p.add_argument("--state", default=None, help="覆盖 state 文件路径(测试用)")
     args = p.parse_args(argv)
 

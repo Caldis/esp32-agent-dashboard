@@ -58,7 +58,11 @@ def _cc_item_ours(it: dict) -> bool:
 
 
 def _fake_homes(d: Path):
-    return {"claude-code": d / "cc_home", "codex": d / "cx_home"}
+    return {
+        "claude-code": d / "cc_home",
+        "codex": d / "cx_home",
+        "antigravity": d / "agy_home",
+    }
 
 
 class TestClaudeCodeInstall(unittest.TestCase):
@@ -177,12 +181,47 @@ class TestCodex(unittest.TestCase):
             assert hooks_admin.status(agents, st)["codex"].enabled
 
 
+class TestAntigravity(unittest.TestCase):
+    def test_antigravity_preserves_other_top_level_hooks_and_roundtrips(self):
+        with tempfile.TemporaryDirectory() as d:
+            d = Path(d)
+            hj = d / "agy_home" / ".gemini" / "config" / "hooks.json"
+            hj.parent.mkdir(parents=True)
+            hj.write_text(json.dumps({
+                "rtk": {"PreToolUse": [{"matcher": "run_command", "hooks": [{"type": "command", "command": "rtk hook antigravity"}]}]},
+                "united-memory": {"Stop": [{"type": "command", "command": "mem.cmd capture-hook --antigravity"}]},
+            }), encoding="utf-8")
+
+            agents = hooks_admin.build_agents(_fake_homes(d))
+            st = state_mod.State(d / "state.json")
+
+            s = hooks_admin.install(agents, st, "antigravity")
+            assert s.installed and s.enabled, s
+            data = json.loads(hj.read_text(encoding="utf-8"))
+            assert "rtk" in data and "united-memory" in data, data
+            assert "esp32-dashboard" in data, data
+            spec = data["esp32-dashboard"]
+            assert spec["PreToolUse"][0]["matcher"] == "*"
+            assert "hook_dispatch.py" in spec["Stop"][0]["command"]
+            assert "antigravity" in spec["Stop"][0]["command"]
+
+            s = hooks_admin.disable(agents, st, "antigravity")
+            assert s.installed and not s.enabled, s
+            data = json.loads(hj.read_text(encoding="utf-8"))
+            assert "esp32-dashboard" not in data and "rtk" in data and "united-memory" in data
+
+            s = hooks_admin.enable(agents, st, "antigravity")
+            assert s.installed and s.enabled, s
+            data = json.loads(hj.read_text(encoding="utf-8"))
+            assert "esp32-dashboard" in data
+
+
 class TestRegistrySweep(unittest.TestCase):
     """每个 supported adapter 都应满足同一组 round-trip(新增 agent 自动纳入)。"""
     def test_all_supported_roundtrip(self):
         with tempfile.TemporaryDirectory() as d:
             d = Path(d)
-            for sub in ("cc_home/.claude", "cx_home/.codex"):
+            for sub in ("cc_home/.claude", "cx_home/.codex", "agy_home/.gemini/config"):
                 (d / sub).mkdir(parents=True, exist_ok=True)
             agents = hooks_admin.build_agents(_fake_homes(d))
             st = state_mod.State(d / "state.json")
@@ -200,18 +239,21 @@ class TestCli(unittest.TestCase):
             d = Path(d)
             (d / "cc_home" / ".claude").mkdir(parents=True)
             (d / "cx_home" / ".codex").mkdir(parents=True)
+            (d / "agy_home" / ".gemini" / "config").mkdir(parents=True)
             buf = io.StringIO()
             with contextlib.redirect_stdout(buf):
                 rc = cli.main([
                     "status", "--json",
                     "--cc-home", str(d / "cc_home"),
                     "--codex-home", str(d / "cx_home"),
+                    "--agy-home", str(d / "agy_home"),
                     "--state", str(d / "state.json"),
                 ])
             assert rc == 0, rc
             out = json.loads(buf.getvalue())
-            assert "claude-code" in out and "codex" in out, out
+            assert "claude-code" in out and "codex" in out and "antigravity" in out, out
             assert out["claude-code"]["installed"] is False, out
+            assert out["antigravity"]["installed"] is False, out
 
 
 if __name__ == "__main__":

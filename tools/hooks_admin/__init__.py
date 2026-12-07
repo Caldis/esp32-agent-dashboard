@@ -1,8 +1,9 @@
-"""hooks_admin — 可扩展的 agent hook 管理器(CC + Codex,核心 + adapter)。"""
+"""hooks_admin — 可扩展的 agent hook 管理器(CC + Codex + Antigravity,核心 + adapter)。"""
 from __future__ import annotations
 from pathlib import Path
 
 from . import base, state as state_mod
+from .antigravity import AntigravityAdapter
 from .claude_code import ClaudeCodeAdapter
 from .codex import CodexAdapter
 
@@ -16,6 +17,8 @@ def build_agents(homes: dict | None = None) -> dict:
     agents["claude-code"] = ClaudeCodeAdapter(cc_home)
     cx_home = Path(homes.get("codex", home))
     agents["codex"] = CodexAdapter(cx_home)
+    agy_home = Path(homes.get("antigravity", home))
+    agents["antigravity"] = AntigravityAdapter(agy_home)
     return agents
 
 

@@ -308,11 +308,11 @@ def load_config_file(path: Path = CONFIG_PATH, *, create_if_missing: bool = True
 # ─────────────────────────────────────────────────────────────────────────────
 
 _KNOWN_KINDS = frozenset({
-    "claude-code", "codex", "cursor", "aider", "windsurf",
+    "claude-code", "codex", "antigravity", "cursor", "aider", "windsurf",
     "copilot", "qwen-code", "other",
 })
 _KIND_PREFIX = {
-    "claude-code": "C", "codex": "X", "cursor": "U",
+    "claude-code": "C", "codex": "X", "antigravity": "G", "cursor": "U",
     "aider": "A", "windsurf": "W", "copilot": "P",
     "qwen-code": "Q", "other": "o",
 }

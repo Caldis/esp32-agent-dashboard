@@ -298,6 +298,94 @@ def test_agent_pid_cache_bounded(monkeypatch):
     assert len(st["pids"]) <= hook_dispatch._PID_CACHE_MAX
 
 
+# ── Antigravity payload / transcript / contract ──────────────────────────────
+
+def test_antigravity_transcript_tokens_and_last_text():
+    p = _write_jsonl([
+        {"type": "PLANNER_RESPONSE", "output_tokens": 999, "content": "old turn"},
+        {"type": "USER_INPUT", "content": "<USER_REQUEST>\nfix bug\n</USER_REQUEST>"},
+        {"type": "PLANNER_RESPONSE", "output_tokens": 120, "tool_calls": [{"name": "read_file"}]},
+        {"type": "GENERIC", "content": "file body"},
+        {"type": "PLANNER_RESPONSE", "output_tokens": 80, "content": "Fixed it."},
+    ])
+    try:
+        assert hook_dispatch._read_turn_output_tokens(p) == 200
+        assert hook_dispatch._read_last_assistant_text(p) == "Fixed it."
+    finally:
+        os.unlink(p)
+
+
+def test_antigravity_normalize_payload_and_tools():
+    payload = {
+        "hookEventName": "PreToolUse",
+        "conversationId": "conv-123",
+        "transcriptPath": "C:/logs/transcript.jsonl",
+        "workspacePaths": ["D:/Code/esp32-agent-dashboard"],
+        "lastUserInput": "<USER_REQUEST>\n跑测试\n</USER_REQUEST><ADDITIONAL_METADATA>t</ADDITIONAL_METADATA>",
+        "toolCall": {"id": "c1", "name": "run_command", "args": {"CommandLine": "pytest"}},
+    }
+    hook_dispatch._normalize_antigravity_payload(payload)
+    assert payload["session_id"] == "conv-123"
+    assert payload["transcript_path"] == "C:/logs/transcript.jsonl"
+    assert payload["cwd"] == "D:/Code/esp32-agent-dashboard"
+    assert payload["prompt"] == "跑测试"
+    assert payload["tool_name"] == "Bash"
+    assert payload["tool_input"] == {"command": "pytest"}
+
+
+def test_antigravity_main_pre_tool_use_and_pre_invocation_dedup(monkeypatch, capsys):
+    seen = []
+    monkeypatch.setattr(hook_dispatch, "_forward", lambda p, t: (seen.append(dict(p)), ("ok", '{"continue": true}'))[1])
+    monkeypatch.setattr(hook_dispatch, "_find_agent_pid", lambda: 999)
+    with tempfile.NamedTemporaryFile(suffix=".json", delete=False) as tf:
+        st_path = tf.name
+    monkeypatch.setattr(hook_dispatch, "_STATE_FILE", st_path)
+    try:
+        # 1) First PreInvocation of a turn → forwarded as user_prompt_submit
+        ev1 = json.dumps({
+            "hookEventName": "PreInvocation",
+            "conversationId": "agy-1",
+            "initialNumSteps": 0,
+            "lastUserInput": "检查固件",
+            "workspacePaths": ["D:/Code/esp32-agent-dashboard"],
+        })
+        monkeypatch.setattr(sys, "stdin", __import__("io").StringIO(ev1))
+        assert hook_dispatch.main(["hook_dispatch.py", "pre_invocation", "antigravity"]) == 0
+        assert json.loads(capsys.readouterr().out) == {}
+        assert len(seen) == 1 and seen[0]["type"] == "user_prompt_submit" and seen[0]["agent"] == "antigravity"
+
+        # 2) Second PreInvocation in the SAME turn → deduplicated (not forwarded)
+        monkeypatch.setattr(sys, "stdin", __import__("io").StringIO(ev1))
+        assert hook_dispatch.main(["hook_dispatch.py", "pre_invocation", "antigravity"]) == 0
+        assert json.loads(capsys.readouterr().out) == {}
+        assert len(seen) == 1
+
+        # 3) PreToolUse → returns {"decision": "allow"}
+        ev_tool = json.dumps({
+            "hookEventName": "PreToolUse",
+            "conversationId": "agy-1",
+            "toolCall": {"id": "c1", "name": "read_file", "args": {"Path": "main/theme.c"}},
+        })
+        monkeypatch.setattr(sys, "stdin", __import__("io").StringIO(ev_tool))
+        assert hook_dispatch.main(["hook_dispatch.py", "pre_tool_use", "antigravity"]) == 0
+        assert json.loads(capsys.readouterr().out) == {"decision": "allow"}
+        assert seen[-1]["tool_name"] == "Read"
+
+        # 4) Stop with continuationActive=True → skipped, still returns {"decision": "allow"}
+        ev_cont = json.dumps({
+            "hookEventName": "Stop",
+            "conversationId": "agy-1",
+            "continuationActive": True,
+        })
+        monkeypatch.setattr(sys, "stdin", __import__("io").StringIO(ev_cont))
+        assert hook_dispatch.main(["hook_dispatch.py", "stop", "antigravity"]) == 0
+        assert json.loads(capsys.readouterr().out) == {"decision": "allow"}
+        assert len(seen) == 2  # unchanged
+    finally:
+        if os.path.exists(st_path):
+            os.unlink(st_path)
+
+
 if __name__ == "__main__":
     for name, fn in sorted(globals().items()):
         if name.startswith("test_") and callable(fn):

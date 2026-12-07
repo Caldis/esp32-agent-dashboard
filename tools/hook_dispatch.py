@@ -362,11 +362,123 @@ def _maybe_autostart(state: dict) -> str:
 
 # ── user-facing messages (transition-aware, throttled) ───────────────
 
-def _passthrough(msg: str = "") -> int:
+def _passthrough(msg: str = "", *, is_agy: bool = False, event_type: str = "") -> int:
+    if is_agy:
+        return _emit_agy(event_type, msg=msg)
     out: dict = {"continue": True}
     if msg:
         out["systemMessage"] = msg
     print(json.dumps(out))
+    return 0
+
+
+# ── Antigravity payload & contract adapter ───────────────────────────
+
+_AGY_STRIP_BLOCKS_RE = re.compile(
+    r"<(?:ADDITIONAL_METADATA|USER_SETTINGS_CHANGE)>.*?"
+    r"</(?:ADDITIONAL_METADATA|USER_SETTINGS_CHANGE)>",
+    re.DOTALL,
+)
+_AGY_USER_TAG_RE = re.compile(r"</?USER_REQUEST>", re.IGNORECASE)
+
+_AGY_TOOL_MAP = {
+    "run_command": ("Bash", lambda a: {"command": a.get("CommandLine") or a.get("command") or ""}),
+    "read_file":   ("Read", lambda a: {"file_path": a.get("Path") or a.get("path") or ""}),
+    "edit_file":   ("Edit", lambda a: {"file_path": a.get("Path") or a.get("path") or ""}),
+    "write_file":  ("Write", lambda a: {"file_path": a.get("Path") or a.get("path") or ""}),
+    "search_web":  ("WebSearch", lambda a: {"query": a.get("query") or ""}),
+}
+
+
+def _is_antigravity(agent: str, payload: dict) -> bool:
+    return agent == "antigravity" or any(
+        k in payload for k in ("hookEventName", "conversationId", "transcriptPath")
+    )
+
+
+def _normalize_antigravity_payload(payload: dict) -> None:
+    """Translate Antigravity's camelCase hook payload into the bridge's
+    canonical snake_case fields in-place."""
+    if not payload.get("session_id") and payload.get("conversationId"):
+        payload["session_id"] = str(payload["conversationId"])
+    if not payload.get("transcript_path") and payload.get("transcriptPath"):
+        payload["transcript_path"] = str(payload["transcriptPath"])
+    if not payload.get("cwd"):
+        ws = payload.get("workspacePaths")
+        if isinstance(ws, list) and ws and isinstance(ws[0], str):
+            payload["cwd"] = ws[0]
+    if not payload.get("prompt") and isinstance(payload.get("lastUserInput"), str):
+        cleaned = _AGY_USER_TAG_RE.sub(
+            "", _AGY_STRIP_BLOCKS_RE.sub("", payload["lastUserInput"])
+        ).strip()
+        if cleaned:
+            payload["prompt"] = cleaned
+    tc = payload.get("toolCall")
+    if isinstance(tc, dict) and not payload.get("tool_name"):
+        raw_name = str(tc.get("name") or "")
+        raw_args = tc.get("args") if isinstance(tc.get("args"), dict) else {}
+        if raw_name in _AGY_TOOL_MAP:
+            canon_name, fn = _AGY_TOOL_MAP[raw_name]
+            payload["tool_name"] = canon_name
+            payload["tool_input"] = fn(raw_args)
+        else:
+            payload["tool_name"] = raw_name
+            payload["tool_input"] = raw_args
+
+
+def _agy_turn_seen(state: dict, sid: str, payload: dict) -> bool:
+    """Deduplicate PreInvocation within a single user turn.
+    Antigravity fires PreInvocation before EVERY model call in a tool loop.
+    Only the first call per turn (new initialNumSteps or new prompt) should
+    emit user_prompt_submit to the bridge."""
+    turns = state.get("agy_turns")
+    if not isinstance(turns, dict):
+        turns = {}
+    key = f"{payload.get('initialNumSteps', '')}:{str(payload.get('prompt', ''))[:120]}"
+    if sid and turns.get(sid) == key:
+        return True
+    if sid:
+        turns.pop(sid, None)
+        turns[sid] = key
+        while len(turns) > _PID_CACHE_MAX:
+            turns.pop(next(iter(turns)))
+        state["agy_turns"] = turns
+    return False
+
+
+def _emit_agy(event_type: str, bridge_line: str = "", msg: str = "") -> int:
+    """Emit a strictly compliant Antigravity hook JSON response on stdout."""
+    if event_type == "pre_tool_use":
+        out: dict = {"decision": "allow"}
+        if bridge_line:
+            try:
+                obj = json.loads(bridge_line)
+                hso = obj.get("hookSpecificOutput") if isinstance(obj, dict) else None
+                if isinstance(hso, dict) and hso.get("permissionDecision") == "deny":
+                    out = {
+                        "decision": "deny",
+                        "reason": str(hso.get("permissionDecisionReason") or "denied via dashboard"),
+                    }
+            except json.JSONDecodeError:
+                pass
+        print(json.dumps(out, ensure_ascii=False))
+        return 0
+    if event_type == "stop":
+        print(json.dumps({"decision": "allow"}))
+        return 0
+    if event_type in ("session_start", "user_prompt_submit", "pre_invocation") and msg:
+        # User-visible markdown only; empty systemMessage keeps model context clean.
+        out = {
+            "injectSteps": [{
+                "systemMessage": {
+                    "systemMessage": "",
+                    "metadata": {"user_markdown": msg},
+                }
+            }]
+        }
+        print(json.dumps(out, ensure_ascii=False))
+        return 0
+    print("{}")
     return 0
 
 
@@ -465,6 +577,12 @@ def _read_last_assistant_text(transcript_path: str) -> str:
             rec = json.loads(ln)
         except json.JSONDecodeError:
             continue
+        # Antigravity transcript shape: PLANNER_RESPONSE with top-level content
+        if rec.get("type") == "PLANNER_RESPONSE":
+            c = rec.get("content")
+            if isinstance(c, str) and c.strip():
+                return c
+            continue
         if (rec.get("type") or rec.get("role")) != "assistant":
             continue
         msg = rec.get("message") if isinstance(rec.get("message"), dict) else rec
@@ -525,6 +643,12 @@ def _read_turn_output_tokens(transcript_path: str) -> int:
         except json.JSONDecodeError:
             continue
         role = rec.get("type") or rec.get("role")
+        # Antigravity transcript shape: USER_INPUT boundary, PLANNER_RESPONSE.output_tokens
+        if role == "USER_INPUT":
+            break
+        if role == "PLANNER_RESPONSE":
+            total += int(rec.get("output_tokens") or 0)
+            continue
         if role == "user":
             msg = rec.get("message") if isinstance(rec.get("message"), dict) else rec
             if _is_tool_result(msg.get("content")):
@@ -595,17 +719,36 @@ def main(argv: list[str]) -> int:
     event_type = argv[1] if len(argv) > 1 else "raw"
     agent = argv[2] if len(argv) > 2 else "claude-code"
 
+    is_agy = agent == "antigravity"
     try:
         raw = sys.stdin.read().strip()
     except Exception:  # noqa: BLE001 - never let a stdin decode error block CC
-        return _passthrough()
+        return _passthrough(is_agy=is_agy, event_type=event_type)
     try:
         payload = json.loads(raw) if raw else {}
     except json.JSONDecodeError:
         payload = {"text": raw}
+    if not isinstance(payload, dict):
+        payload = {}
 
-    payload.setdefault("type", event_type)
-    payload.setdefault("agent", agent)
+    is_agy = _is_antigravity(agent, payload)
+    if is_agy:
+        agent = "antigravity"
+        _normalize_antigravity_payload(payload)
+        if event_type == "stop" and payload.get("continuationActive"):
+            return _emit_agy("stop")
+
+    state = _state_load()
+
+    if is_agy and event_type == "pre_invocation":
+        full_sid = str(payload.get("session_id", ""))
+        if _agy_turn_seen(state, full_sid, payload):
+            return _emit_agy("pre_invocation")
+        _state_save(state)
+        event_type = "user_prompt_submit"
+
+    payload["type"] = event_type
+    payload["agent"] = agent
     payload.setdefault("pid", os.getpid())
     payload.setdefault("cwd", os.getcwd())
 
@@ -616,20 +759,18 @@ def main(argv: list[str]) -> int:
 
     if not _forward_allowed(payload):
         _dlog(f"{event_type} {sid} FILTERED(targeted-debug) -> passthrough")
-        return _passthrough()
-
-    state = _state_load()
+        return _passthrough(is_agy=is_agy, event_type=event_type)
 
     # If we just auto-started the bridge, it isn't listening yet — don't pay the
     # connect timeout on every event during boot; pass straight through.
     if (time.time() - float(state.get("start_ts", 0.0) or 0.0)) < AUTOSTART_GRACE_S:
         _dlog(f"{event_type} {sid} autostart-grace -> passthrough")
-        return _passthrough()
+        return _passthrough(is_agy=is_agy, event_type=event_type)
 
     # A wedged bridge tripped the breaker recently — skip quietly (no spam).
     if _cb_is_open(state):
         _dlog(f"{event_type} {sid} CB_OPEN -> drop (silent)")
-        return _passthrough()
+        return _passthrough(is_agy=is_agy, event_type=event_type)
 
     # Liveness pid — attached only when we're actually about to forward
     # (skip it on the fast-fail paths above); cached per session.
@@ -645,6 +786,8 @@ def main(argv: list[str]) -> int:
             "online", "unknown", None) else "")
         _state_save(state)
         _dlog(f"{event_type} {sid} OK resp={line[:40] or 'EMPTY'}")
+        if is_agy:
+            return _emit_agy(event_type, bridge_line=line, msg=show)
         # The bridge's reply IS the hook response (may carry hookSpecificOutput
         # for gate decisions). Attach a recovery note without clobbering it.
         if show and line:
@@ -673,7 +816,7 @@ def main(argv: list[str]) -> int:
         show = _note(state, "offline", msg)
         _state_save(state)
         _dlog(f"{event_type} {sid} OFFLINE autostart={result}")
-        return _passthrough(show)
+        return _passthrough(show, is_agy=is_agy, event_type=event_type)
 
     # wedged: connected but the daemon never replied. Feed the breaker so we
     # stop stalling every tool call, and nudge the user once.
@@ -681,16 +824,21 @@ def main(argv: list[str]) -> int:
     show = _note(state, "wedged", "仪表盘桥接无响应，正在重试…")
     _state_save(state)
     _dlog(f"{event_type} {sid} WEDGED({read_timeout}s)")
-    return _passthrough(show)
+    return _passthrough(show, is_agy=is_agy, event_type=event_type)
 
 
 if __name__ == "__main__":
     try:
         sys.exit(main(sys.argv))
-    except Exception as e:  # noqa: BLE001 - the hook must NEVER take CC down
+    except Exception as e:  # noqa: BLE001 - the hook must NEVER take the host down
         # Absolute last resort: whatever went wrong, don't block the agent.
         try:
-            print(json.dumps({"continue": True}))
+            _ev = sys.argv[1] if len(sys.argv) > 1 else ""
+            _ag = sys.argv[2] if len(sys.argv) > 2 else ""
+            if _ag == "antigravity":
+                _emit_agy(_ev)
+            else:
+                print(json.dumps({"continue": True}))
         except Exception:
             pass
         _dlog(f"main() crashed (caught): {e}")
