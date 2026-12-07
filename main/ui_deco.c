@@ -114,34 +114,22 @@
 #define OPA_SEG_CUR   190
 #define OPA_SEG_FUT    26
 
+/* 时间页四角同心圆弧参数（与面板物理圆角 UI_VIS_RADIUS=76 同心，
+ * 圆心在 (76,76)/(404,76)/(76,404)/(404,404)，内缩量 = 76 - CLK_ARC_R）。 */
+#define CLK_ARC_R      30    /* 弧半径 30 px，与面板圆角中心 (76,76) 同心 */
+#define CLK_ARC_W       3    /* 弧线宽 */
+
 /* ── clock 谱 ────────────────────────────────────────────────────────
  * 矩形表【按元素分组】排列，元素表用切片引用它。分布是刻意做成高方差
  * 的：顶部左密右疏，底部左动右静、中间隔 130 px 空白。 */
 static const deco_shape_t CLOCK_SHAPES[] = {
-    /* 0-11 角标：**L 臂 + 一段分离的延伸刻度**（每角 3 条）。
-     * 三张谱的角标形态【刻意各不相同】——它们原本是同一份 8 矩形拷贝，
-     * 三个页面因此长得像同一张模板。这一版按各页语义分化：
-     *   clock     L + 分度延伸  —— 精密刻度、读数
-     *   dashboard 方括号 [ ]     —— 数据框、通道
-     *   weather   单臂交替       —— 最轻、不对称、自然
-     * 分度延伸与 L 臂之间留 8 px 缝，读作"角标之后还有一段尺"。 */
-    { BRK_INSET, BRK_INSET, BRK_ARM, DECO_STROKE, OPA_BRK, DECO_FWD, 0, 0, 0 },
-    { BRK_INSET, BRK_INSET, DECO_STROKE, BRK_ARM, OPA_BRK, DECO_FWD, 0, 0, 0 },
-    { 76, 76, 62, 3, OPA_BRK, DECO_FWD, DSHAPE_ARC, 200, 250 },
-    { 418, 32, BRK_ARM, DECO_STROKE, OPA_BRK, DECO_REV, 0, 0, 0 },
-    { 444, 32, DECO_STROKE, BRK_ARM, OPA_BRK, DECO_FWD, 0, 0, 0 },
-    { 404, 76, 62, 3, OPA_BRK, DECO_FWD, DSHAPE_ARC, 290, 340 },
-    { 32, 444, BRK_ARM, DECO_STROKE, OPA_BRK, DECO_FWD, 0, 0, 0 },
-    { 32, 418, DECO_STROKE, BRK_ARM, OPA_BRK, DECO_REV, 0, 0, 0 },
-    { 76, 404, 62, 3, OPA_BRK, DECO_FWD, DSHAPE_ARC, 110, 160 },
-    { 418, 444, BRK_ARM, DECO_STROKE, OPA_BRK, DECO_REV, 0, 0, 0 },
-    { 444, 418, DECO_STROKE, BRK_ARM, OPA_BRK, DECO_REV, 0, 0, 0 },
-    { 404, 404, 62, 3, OPA_BRK, DECO_FWD, DSHAPE_ARC, 20, 70 },
+    /* 0-3 四角同心圆弧（仅保留纯净弧线，去除与弧线粘连的直角 L 臂） */
+    { 76,  76,  CLK_ARC_R, CLK_ARC_W, OPA_BRK, DECO_FWD, DSHAPE_ARC, 200, 250 },
+    { 404, 76,  CLK_ARC_R, CLK_ARC_W, OPA_BRK, DECO_FWD, DSHAPE_ARC, 290, 340 },
+    { 76,  404, CLK_ARC_R, CLK_ARC_W, OPA_BRK, DECO_FWD, DSHAPE_ARC, 110, 160 },
+    { 404, 404, CLK_ARC_R, CLK_ARC_W, OPA_BRK, DECO_FWD, DSHAPE_ARC,  20,  70 },
 
-    /* 12   LINE 顶部基准线，横贯 76..404（与面板圆角的直边段同起止）。
-     * v7.5 放在 y=96：上方 92 px 全空，实机上读作【悬在半空的一横】。
-     * 上移到 64 之后贴住顶缘，与大钟、底部基线形成三层，也不再和 push
-     * 卡退到顶槽位的小钟（墨迹中心 ~85）打架。 */
+    /* 4    LINE 顶部基准线，横贯 76..404（与面板圆角的直边段同起止）。 */
     { 76, 65, 328, DECO_HAIR, OPA_HAIR, DECO_FWD, 0, 0, 0 },
 
     /* 13-18 BLOCKS 顶部分段块：宽度不等才读作编号，左密右疏给出方向性 */
@@ -210,37 +198,24 @@ static const deco_shape_t CLOCK_SHAPES[] = {
 /* 入场编排。四角先依次锁定 -> 基准线擦出 -> 数据逐格填入，总 ~690 ms，
  * 与转场的 IN_MS(520) 同量级：机械层先就位并"等着"内容用弹簧落座。 */
 static const deco_elem_t CLOCK_ELEMS[] = {
-    { DECO_BRACKET, 0,  3,   0, 180, 0, 0, 0, 0, 0, 0 },
-    { DECO_BRACKET, 3,  3,  40, 180, 0, 0, 0, 0, 0, 0 },
-    { DECO_BRACKET, 6,  3,  80, 180, 0, 0, 0, 0, 0, 0 },
-    { DECO_BRACKET, 9,  2, 120, 180, 0, 0, 0, 0, 0, 0 },
-    /* 右下角那条同心弧【单独成元素】，跨角随"这一小时走到哪"生长：
-     * 槽 2 = 分钟千分比，一小时扫完 50°。四角看似对称，只有这一角在动
-     * ——本层第一处真正的动态几何（几何量由数据决定，而不是靠点亮第几
-     * 格模拟）。必须拆出来：整组带 span_slot 会把两条 L 臂一起缩短。 */
-    { DECO_BRACKET, 11, 1, 300, 400, 0, 0, 0, 0, UI_DECO_SLOT(2), 0 },
-    /* 顶部三件【只在大钟姿态在场】。推送卡弹出时大钟退到顶部槽位，48px
-     * 的小钟墨迹落在 61..109——与这条 60..71 的带子完全重叠。第一版没做
-     * 姿态区分，实机截图里"00:29"正压在分段块和刻度中间，当时误读成了
-     * 巧合的好看，其实是碰撞。让位才是对的。 */
-    { DECO_LINE,   12,  1, 170, 240, 0, 0, CLK_ST_FACE, 0, 0, 0 },
-    { DECO_BLOCKS, 13,  6, 290,  45, 0, 0, CLK_ST_FACE, 0, 0, 0 },
-    { DECO_TICKS,  19,  5, 320,  40, 0, 0, CLK_ST_FACE, 0, 0, 0 },
-    /* 侧边两轴常驻：推送卡的内容居中（92px 字形区 + 标题 + chip），
-     * x=24 / x=453 两条窄轴离它很远，两个姿态都放得下。 */
-    { DECO_LINE,   24,  1, 370, 160, 0, 0, 0, 0, 0, 0 },
-    { DECO_TICKS,  25,  3, 420,  45, 0, 0, 0, 0, 0, 0 },
-    { DECO_LINE,   28,  1, 390, 160, 0, 0, 0, 0, 0, 0 },
-    { DECO_TICKS,  29,  2, 440,  45, 0, 0, 0, 0, 0, 0 },
-    /* 槽 0 = 分钟（10 分钟/格）。 */
-    { DECO_GAUGE,  31,  6, 480,  35, 0, UI_DECO_SLOT(0), 0, 0, 0, 0 },
-    /* 槽 1 = 活跃 agent 数：亮着的【块数】就是读数。rev 让它从右往左
-     * 点亮，与左边的 GAUGE 反向，同一条基线上两个方向。 */
-    { DECO_BLOCKS, 37,  3, 540,  50, 1, UI_DECO_SLOT(1), 0, 0, 0, 0 },
-    { DECO_GAUGE,  40,  6, 510,  35, 0, UI_DECO_SLOT(0), 0, 0, 0, 0 },
-    { DECO_BRACKET, 46, 1, 450, 160, 0, 0, DECO_DEFER, 0, 0, 0 },
-    { DECO_BRACKET, 47, 1, 470, 160, 0, 0, DECO_DEFER, 0, 0, 0 },
-    { DECO_BRACKET, 48, 1, 560, 200, 0, 0, DECO_DEFER, 0, 0, 0 },
+    { DECO_BRACKET, 0,  1,   0, 180, 0, 0, 0, 0, 0, 0 },
+    { DECO_BRACKET, 1,  1,  40, 180, 0, 0, 0, 0, 0, 0 },
+    { DECO_BRACKET, 2,  1,  80, 180, 0, 0, 0, 0, 0, 0 },
+    /* 右下角同心弧随"这一小时走到哪"动态扫过 50°（槽 2 = 分钟千分比）。 */
+    { DECO_BRACKET, 3,  1, 300, 400, 0, 0, 0, 0, UI_DECO_SLOT(2), 0 },
+    { DECO_LINE,    4,  1, 170, 240, 0, 0, CLK_ST_FACE, 0, 0, 0 },
+    { DECO_BLOCKS,  5,  6, 290,  45, 0, 0, CLK_ST_FACE, 0, 0, 0 },
+    { DECO_TICKS,  11,  5, 320,  40, 0, 0, CLK_ST_FACE, 0, 0, 0 },
+    { DECO_LINE,   16,  1, 370, 160, 0, 0, 0, 0, 0, 0 },
+    { DECO_TICKS,  17,  3, 420,  45, 0, 0, 0, 0, 0, 0 },
+    { DECO_LINE,   20,  1, 390, 160, 0, 0, 0, 0, 0, 0 },
+    { DECO_TICKS,  21,  2, 440,  45, 0, 0, 0, 0, 0, 0 },
+    { DECO_GAUGE,  23,  6, 480,  35, 0, UI_DECO_SLOT(0), 0, 0, 0, 0 },
+    { DECO_BLOCKS, 29,  3, 540,  50, 1, UI_DECO_SLOT(1), 0, 0, 0, 0 },
+    { DECO_GAUGE,  32,  6, 510,  35, 0, UI_DECO_SLOT(0), 0, 0, 0, 0 },
+    { DECO_BRACKET, 38, 1, 450, 160, 0, 0, DECO_DEFER, 0, 0, 0 },
+    { DECO_BRACKET, 39, 1, 470, 160, 0, 0, DECO_DEFER, 0, 0, 0 },
+    { DECO_BRACKET, 40, 1, 560, 200, 0, 0, DECO_DEFER, 0, 0, 0 },
 };
 
 static const ui_deco_spec_t CLOCK_SPEC = {
