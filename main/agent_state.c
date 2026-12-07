@@ -42,6 +42,8 @@ void agent_state_init(void)
     s_state.focused_slot = -1;
     s_state.screensaver_min = 10;   /* default; NVS may override */
     s_state.offline_clock_min = 5;  /* host lost → clock after 5 min */
+    s_state.host_tz_offset_seconds = 28800; /* UTC+8 default until calibrated */
+    s_state.batt_pct = -1;
     s_state.last_activity_ms = lv_tick_get();
 }
 

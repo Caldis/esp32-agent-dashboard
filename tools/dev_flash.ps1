@@ -1,29 +1,35 @@
-# dev_flash.ps1 - one-shot build + flash + verify with bridge handling.
+# dev_flash.ps1 - one-shot build + flash + verify with bridge & port handling.
 #
-# Automates the COM9 contention dance documented in CLAUDE.md ("Flashing"):
-#   1. put hooks in cooldown (a future start_ts) so no hook can auto-start
-#      a bridge that would grab COM9 mid-flash;
-#   2. kill any running bridge;
-#   3. run `esp-harness cycle` (build -> flash -> verify) with PYTHONUTF8=1
-#      so subprocess decoding never trips over zh-CN GBK;
-#   4. ALWAYS remove the cooldown file (finally-block). The bridge is
-#      restarted ONLY on success - after a failed flash the device may be
-#      re-enumerating and a restarted bridge would seize COM9 the moment
-#      it reappears, fighting the recovery reflash (learned 2026-07-26).
-#      On failure the next tool-call hook auto-starts the bridge anyway.
-#
-# Usage:  pwsh tools/dev_flash.ps1 [-NoBridge]
-param([switch]$NoBridge)
+# Usage:
+#   pwsh tools/dev_flash.ps1                 # full build + flash + verify
+#   pwsh tools/dev_flash.ps1 -Fast           # build + flash + ?stat + ?hw (skip golden diff)
+#   pwsh tools/dev_flash.ps1 -NoBridge       # leave bridge stopped after flash
+#   pwsh tools/dev_flash.ps1 -Port COM9      # override harness.json port
+param(
+    [switch]$NoBridge,
+    [switch]$Fast,
+    [string]$Port = ""
+)
 
 $repo  = Split-Path $PSScriptRoot -Parent
 $state = Join-Path $env:TEMP 'claude_buddy_hook_state.json'
+
+if (-not $Port) {
+    $hjPath = Join-Path $repo 'harness.json'
+    if (Test-Path $hjPath) {
+        try {
+            $hj = Get-Content $hjPath -Raw | ConvertFrom-Json
+            if ($hj.port) { $Port = $hj.port }
+        } catch {}
+    }
+    if (-not $Port) { $Port = 'COM9' }
+}
 
 # 1. hook cooldown (1h ceiling; removed in finally long before that)
 $ts = [DateTimeOffset]::UtcNow.ToUnixTimeSeconds() + 3600
 "{""start_ts"": $ts}" | Set-Content -Path $state
 
-# 2. kill bridge - match python processes only, so this never touches the
-#    calling shell (whose command line also mentions the bridge script)
+# 2. kill bridge - match python processes only
 Get-CimInstance Win32_Process -Filter "Name = 'python.exe' OR Name = 'pythonw.exe'" |
     Where-Object { $_.CommandLine -match 'claude_buddy_bridge\.py' } |
     ForEach-Object {
@@ -32,26 +38,46 @@ Get-CimInstance Win32_Process -Filter "Name = 'python.exe' OR Name = 'pythonw.ex
     }
 Start-Sleep -Milliseconds 1500  # let Windows release the COM handle
 
-# 3. build + flash + verify
+# 3. build + flash (+ verify or fast probe)
 $env:PYTHONUTF8 = '1'
+$env:CLAUDE_BUDDY_AUTOSTART = '0'
 $code = 1
 try {
     Push-Location $repo
-    python -m esp_harness cycle
-    $code = $LASTEXITCODE
+    if ($Fast) {
+        Write-Host "[dev_flash] building..."
+        python -m esp_harness build --project .
+        $code = $LASTEXITCODE
+        if ($code -eq 0) {
+            Write-Host "[dev_flash] flashing $Port..."
+            python -m esp_harness flash --project . --port $Port
+            $code = $LASTEXITCODE
+        }
+        if ($code -eq 0) {
+            Start-Sleep -Milliseconds 2500
+            Write-Host "[dev_flash] probing ?stat and ?hw on $Port..."
+            python -m esp_harness console --port $Port --cmd "?stat" --json
+            python -m esp_harness console --port $Port --cmd "?hw" --json
+            $code = $LASTEXITCODE
+        }
+    } else {
+        python -m esp_harness cycle --port $Port
+        $code = $LASTEXITCODE
+    }
     Pop-Location
 }
 finally {
     # 4. re-enable hook autostart no matter what happened above
     Remove-Item $state -Force -ErrorAction SilentlyContinue
+    Remove-Item Env:\CLAUDE_BUDDY_AUTOSTART -ErrorAction SilentlyContinue
     if ($code -eq 0 -and -not $NoBridge) {
         Start-Process -FilePath python `
-            -ArgumentList 'tools/claude_buddy_bridge.py','serve','--port-kind','serial','--port','COM9' `
+            -ArgumentList 'tools/claude_buddy_bridge.py','serve','--port-kind','serial','--port',$Port `
             -WorkingDirectory $repo -WindowStyle Hidden
-        Write-Host "bridge restarted"
+        Write-Host "bridge restarted on $Port"
     } elseif ($code -ne 0) {
-        Write-Host "flash FAILED (exit $code) - bridge NOT restarted so COM9 stays free for recovery."
-        Write-Host "Recover with: python -m esp_harness flash --project $repo   (then rerun this script or let a hook restart the bridge)"
+        Write-Host "flash FAILED (exit $code) - bridge NOT restarted so $Port stays free for recovery."
+        Write-Host "Recover with: python -m esp_harness flash --project $repo --port $Port"
     }
 }
 exit $code

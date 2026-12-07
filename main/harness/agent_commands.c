@@ -38,6 +38,7 @@
 #include "agent_commands.h"
 #include "agent_snapshot_apply.h"
 #include "../agent_state.h"
+#include "../persist_store.h"
 #include "../cjk_font.h"
 #include "../theme.h"
 #include "../tiny_json.h"
@@ -433,15 +434,17 @@ static int cmd_time(const console_args_t *a)
     double epoch = 0, tz = 0;
     bool has_epoch = tj_object_get_double(json, end, "epoch_unix",         &epoch);
     bool has_tz    = tj_object_get_double(json, end, "tz_offset_seconds",  &tz);
-
-    agent_state_lock();
-    agent_state_t *s = agent_state_get();
-    if (has_epoch) {
-        s->host_epoch_unix = (uint32_t)epoch;
-        s->host_clock_received_ms = lv_tick_get();
+    if (!has_epoch) {
+        has_epoch = tj_object_get_double(json, end, "epoch", &epoch);
     }
-    if (has_tz) s->host_tz_offset_seconds = (int32_t)tz;
-    agent_state_unlock();
+    if (!has_tz) {
+        has_tz = tj_object_get_double(json, end, "tz", &tz);
+    }
+
+    persist_store_on_host_time(
+        has_epoch ? (uint32_t)epoch : 0u,
+        has_tz ? (int32_t)tz : 0,
+        has_tz);
 
     console_reply_ok("{\"time\":\"set\"}");
     return 0;
@@ -495,6 +498,7 @@ static int cmd_weather(const console_args_t *a)
         return 0;
     }
 
+    weather_state_t wx_copy;
     agent_state_lock();
     weather_state_t *w = &agent_state_get()->weather;
     if (loc[0]) cjk_utf8_lcpy(w->loc, loc, sizeof(w->loc));
@@ -502,8 +506,12 @@ static int cmd_weather(const console_args_t *a)
     w->cur_code = (int16_t)cur_c;
     memcpy(w->days, days, sizeof(days));
     w->valid = true;
+    w->persisted = false;
     w->received_ms = lv_tick_get();
+    wx_copy = *w;
     agent_state_unlock();
+
+    persist_store_save_weather(&wx_copy);
 
     console_reply_ok("{\"weather\":\"applied\",\"days\":%d}", n);
     return 0;

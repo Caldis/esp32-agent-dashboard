@@ -4,6 +4,8 @@ idf_component_register(
         # reason each was retired). Everything listed here is live.
         "esp32_agent_dashboard_main.c"
         "agent_state.c"
+        "hw_rtc.c"
+        "persist_store.c"
         "buttons.c"
         "pwr_key.c"
         "button_router.c"

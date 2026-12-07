@@ -44,6 +44,8 @@
 #include "nav_dots.h"
 #include "ui_motion.h"
 #include "agent_state.h"
+#include "hw_rtc.h"
+#include "persist_store.h"
 #include "buttons.h"
 #include "pwr_key.h"
 #include "button_router.h"
@@ -63,6 +65,7 @@ static uint32_t s_last_heap_evt_ms = 0;
 static void heap_watchdog_cb(lv_timer_t *t)
 {
     (void)t;
+    persist_store_tick();
     size_t free = esp_get_free_heap_size();
     if (free >= HEAP_LOW_THRESHOLD) return;
     uint32_t now = lv_tick_get();
@@ -145,6 +148,7 @@ void scene_auto_switch_cb(lv_timer_t *t)
     uint32_t last_activity_ms = 0;
     uint32_t last_snapshot_ms = 0;
     bool     ever_received = false;
+    bool     has_clock = false;
     agent_state_lock();
     if (agent_state_most_recent_awaiting() != NULL) any_awaiting = true;
     saver_min = agent_state_get()->screensaver_min;
@@ -152,18 +156,18 @@ void scene_auto_switch_cb(lv_timer_t *t)
     last_activity_ms = agent_state_get()->last_activity_ms;
     last_snapshot_ms = agent_state_get()->last_snapshot_ms;
     ever_received = agent_state_get()->ever_received;
+    has_clock = (agent_state_get()->time_source != TIME_SRC_NONE);
     agent_state_unlock();
 
-    /* v4.7 offline fallback: the bridge keepalives every 10 s, so a
-     * snapshot stream silent for offline_min minutes means the host is
-     * genuinely gone (status_bar's red dot fired long ago at 12 s).
-     * Once lost, every agent slot is frozen history — treat the device
-     * as idle and let the clock take over below. Requires ever_received:
-     * a cold boot with no host yet keeps the configured default scene
-     * (the clock would be a useless "--:--" without host time anyway). */
+    /* Offline fallback: when the host link goes silent for offline_min,
+     * retreat to the standalone clock. Now that PCF85063 RTC + NVS provide
+     * real wall time at boot, cold boot with no host also glides cleanly
+     * into the clock after offline_min. */
     uint32_t now = lv_tick_get();
-    bool host_lost = ever_received && offline_min > 0
-                  && (now - last_snapshot_ms) >= (uint32_t)offline_min * 60000u;
+    bool host_lost = offline_min > 0 && (
+        (ever_received && (now - last_snapshot_ms) >= (uint32_t)offline_min * 60000u) ||
+        (!ever_received && has_clock && now >= (uint32_t)offline_min * 60000u)
+    );
 
     /* (v4.3: screen-off is gone — PWR locks to the clock instead — so
      * the wake call is inert; kept for the day a real screen-off
@@ -236,6 +240,9 @@ void app_main(void)
     theme_init();
     /* Load persisted theme / device name / owner / default scene from NVS. */
     agent_commands_load_config();
+    /* Probe PCF85063 hardware RTC & restore persisted clock / weather / tokens. */
+    hw_rtc_init();
+    persist_store_load_all();
 
     /* Register-then-listen: EVERY console command must exist before
      * console_protocol_init() spawns the reader task. The bridge pushes
@@ -260,6 +267,7 @@ void app_main(void)
     ui_calib_init();          /* ?vis — 可见区原点标定尺（register 阶段） */
     ui_glow_register_cmds();  /* ?glow — 色散包络定格（同上，须在 listen 前） */
     ui_deco_register_cmds();  /* ?deco — 机能装饰层开关/增益（同上） */
+    hw_rtc_register_cmds();   /* ?hw — I2C 外设(PCF85063/AXP2101/触摸)与持久化自检 */
     console_protocol_init();
 
     bsp_display_lock(-1);

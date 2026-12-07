@@ -158,12 +158,22 @@ typedef struct {
  * reconnect and every poll interval). */
 typedef struct {
     bool          valid;
+    bool          persisted;              /* true when restored from NVS before live host push */
+    uint32_t      saved_epoch;            /* UTC epoch when weather was saved (0 if unknown) */
     char          loc[WEATHER_LOC_MAX];   /* display name, e.g. "深圳·福田" */
     int16_t       cur_temp;               /* current °C, rounded */
     int16_t       cur_code;               /* current WMO code */
     weather_day_t days[WEATHER_DAYS];
     uint32_t      received_ms;            /* lv_tick at receipt */
 } weather_state_t;
+
+typedef enum {
+    TIME_SRC_NONE = 0,       /* virgin flash, never synced */
+    TIME_SRC_NVS,            /* NVS last-known epoch fallback */
+    TIME_SRC_SYS,            /* ESP32 internal RTC across soft reset */
+    TIME_SRC_RTC,            /* PCF85063 hardware RTC (I2C 0x51) */
+    TIME_SRC_HOST,           /* live host `dash time` calibration */
+} time_source_t;
 
 typedef struct {
     /* Slot array — index is stable across snapshots, so left pane is
@@ -202,10 +212,17 @@ typedef struct {
     uint32_t      last_snapshot_ms;
     bool          ever_received;
 
-    /* Host-supplied clock + tz. Optional; zero means "not set". */
+    /* Wall clock + tz. Populated at boot from PCF85063 / SysRTC / NVS;
+     * host `dash time` calibrates all three. Zero means "never set". */
     uint32_t      host_epoch_unix;
     int32_t       host_tz_offset_seconds;
     uint32_t      host_clock_received_ms;        /* lv_tick at receipt */
+    time_source_t time_source;
+
+    /* Hardware PMU telemetry (AXP2101 at I2C 0x34). batt_pct < 0 = unknown/no battery. */
+    int8_t        batt_pct;
+    bool          batt_charging;
+    bool          vbus_present;
 
     /* Persisted config (mirrors NVS values). */
     char          device_name[AGENT_DEVICE_NAME_MAX];

@@ -8,6 +8,7 @@
 #include "cjk_font.h"   /* clock_font — the rounded digits face */
 #include "ui_type.h"
 #include "ui_glow.h"
+#include "harness/scene_framework.h"
 
 #define COL_TEXT       0xF3EEE2
 #define COL_TEXT_DIM   0x8A807A
@@ -56,12 +57,31 @@ enum { CONN_OK = 0, CONN_WAITING, CONN_STALE };
 #define FOOTER_LEFT_DX  (-77)   /* active column centre (x156) */
 #define FOOTER_RIGHT_DX  (77)   /* tokens column centre (x310) */
 
+void status_bar_format_date(char *buf, size_t cap, const agent_state_t *st)
+{
+    static const char *const WDAY_ZH[7] = {
+        "周日", "周一", "周二", "周三", "周四", "周五", "周六"
+    };
+    if (st->host_epoch_unix > 0) {
+        uint32_t now = st->host_epoch_unix
+                     + (lv_tick_get() - st->host_clock_received_ms) / 1000;
+        int64_t tz_now = (int64_t)now + (int64_t)st->host_tz_offset_seconds;
+        time_t tt = (time_t)tz_now;
+        struct tm tmv;
+        gmtime_r(&tt, &tmv);
+        int wd = (tmv.tm_wday >= 0 && tmv.tm_wday < 7) ? tmv.tm_wday : 0;
+        snprintf(buf, cap, "%d/%d %s", tmv.tm_mon + 1, tmv.tm_mday, WDAY_ZH[wd]);
+    } else {
+        buf[0] = '\0';
+    }
+}
+
 void status_bar_format_time(char *buf, size_t cap, const agent_state_t *st)
 {
     if (st->host_epoch_unix > 0) {
         uint32_t now = st->host_epoch_unix
                      + (lv_tick_get() - st->host_clock_received_ms) / 1000;
-        int32_t tz_now = (int32_t)now + st->host_tz_offset_seconds;
+        int64_t tz_now = (int64_t)now + (int64_t)st->host_tz_offset_seconds;
         time_t tt = (time_t)tz_now;
         struct tm tmv;
         gmtime_r(&tt, &tmv);
@@ -168,10 +188,18 @@ void status_bar_update(status_bar_t *sb, const agent_state_t *st)
     fmt_tokens(buf, sizeof(buf), st->tokens_today);
     label_set_if_changed(sb->token_num, buf);
 
-    /* Connection health. Only touch the label when the state changes, so we
-     * don't re-invalidate every tick. */
+    /* Connection health. On standalone ambient scenes (clock / weather),
+     * stay calm when offline instead of holding a harsh full-ring red alarm
+     * (the board is now autonomous with PCF85063 RTC + NVS weather). Keep
+     * the link-loss glow on agent scenes where stale slots would mislead. */
+    const scene_t *cur = scene_fw_current();
+    bool standalone_scene = (cur != NULL &&
+        (strcmp(cur->id, "clock") == 0 || strcmp(cur->id, "weather") == 0));
+
     int conn;
-    if (!st->ever_received) {
+    if (standalone_scene) {
+        conn = CONN_OK;
+    } else if (!st->ever_received) {
         conn = CONN_WAITING;
     } else if ((lv_tick_get() - st->last_snapshot_ms) > CONN_STALE_MS) {
         conn = CONN_STALE;
@@ -180,11 +208,6 @@ void status_bar_update(status_bar_t *sb, const agent_state_t *st)
     }
     if (conn != sb->conn_state) {
         sb->conn_state = conn;
-        /* v6.9: 链路状态从"顶部一颗小圆点"改成【整圈边缘辉光】。小圆点
-         * 太容易被忽略——它和顶部其它指示点长得一样，而"主机断了"是需要
-         * 一眼看到的事。辉光走窄扩散（UI_GLOW_* 的 spread），常驻但静止，
-         * 不持有高刷档，所以不额外耗电。
-         * 颜色语义不变：琥珀=从未连上，红=主机断开。 */
         if (conn == CONN_OK)           ui_glow_sustain_clear();
         else if (conn == CONN_WAITING) ui_glow_sustain(&UI_GLOW_WAITING);
         else                           ui_glow_sustain(&UI_GLOW_LOST);
