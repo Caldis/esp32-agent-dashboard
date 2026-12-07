@@ -57,8 +57,11 @@ static bool merge_agent_object(tj_span_t obj, const char *default_kind)
     char status[16]                 = {0};
     char cwd[AGENT_CWD_MAX]         = {0};
     char msg[AGENT_MSG_MAX]         = {0};
+    char model[AGENT_MODEL_MAX]     = {0};
+    char asset[AGENT_ASSET_MAX]     = {0};
     double tokens = 0, tokens_today = 0, last_active = 0;
-    bool has_tokens, has_tokens_today, has_last_active;
+    double ctx_d = 0, sub_d = 0;
+    bool has_tokens, has_tokens_today, has_last_active, has_ctx, has_sub;
 
     tj_object_get_string(obj.begin, obj.end, "kind",        kind, sizeof(kind));
     if (kind[0] == '\0' && default_kind) strncpy(kind, default_kind, sizeof(kind) - 1);
@@ -68,9 +71,13 @@ static bool merge_agent_object(tj_span_t obj, const char *default_kind)
     tj_object_get_string(obj.begin, obj.end, "status",      status, sizeof(status));
     tj_object_get_string(obj.begin, obj.end, "cwd",         cwd,  sizeof(cwd));
     tj_object_get_string(obj.begin, obj.end, "msg",         msg,  sizeof(msg));
+    tj_object_get_string(obj.begin, obj.end, "model",       model, sizeof(model));
+    tj_object_get_string(obj.begin, obj.end, "asset",       asset, sizeof(asset));
     has_tokens       = tj_object_get_double(obj.begin, obj.end, "tokens",       &tokens);
     has_tokens_today = tj_object_get_double(obj.begin, obj.end, "tokens_today", &tokens_today);
     has_last_active  = tj_object_get_double(obj.begin, obj.end, "last_active_unix", &last_active);
+    has_ctx          = tj_object_get_double(obj.begin, obj.end, "ctx",          &ctx_d);
+    has_sub          = tj_object_get_double(obj.begin, obj.end, "sub",          &sub_d);
 
     agent_slot_t *slot = agent_state_acquire_slot(kind, sid);
     if (!slot) return false;
@@ -84,6 +91,26 @@ static bool merge_agent_object(tj_span_t obj, const char *default_kind)
     if (msg[0]) {
         size_t n = strnlen(msg, sizeof(slot->msg) - 1);
         memcpy(slot->msg, msg, n); slot->msg[n] = '\0';
+    }
+    if (model[0]) {
+        size_t n = strnlen(model, sizeof(slot->model) - 1);
+        memcpy(slot->model, model, n); slot->model[n] = '\0';
+    }
+    if (asset[0]) {
+        size_t n = strnlen(asset, sizeof(slot->asset) - 1);
+        memcpy(slot->asset, asset, n); slot->asset[n] = '\0';
+    }
+    if (has_ctx) {
+        int c = (int)ctx_d;
+        if (c < 0) c = 0;
+        if (c > 100) c = 100;
+        slot->ctx_pct = (uint8_t)c;
+    }
+    if (has_sub) {
+        int sb = (int)sub_d;
+        if (sb < 0) sb = 0;
+        if (sb > 255) sb = 255;
+        slot->subagents = (uint8_t)sb;
     }
     if (status[0]) slot->status = parse_status(status);
     if (has_tokens)       slot->tokens_cumulative = (uint64_t)tokens;

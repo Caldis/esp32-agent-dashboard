@@ -54,7 +54,9 @@ try {
             $code = $LASTEXITCODE
         }
         if ($code -eq 0) {
-            Start-Sleep -Milliseconds 2500
+            Start-Sleep -Milliseconds 3500
+            # Drain any residual boot-log bytes glued onto the first USB-CDC line
+            python -m esp_harness console --port $Port --cmd "?stat" 2>$null | Out-Null
             Write-Host "[dev_flash] probing ?stat and ?hw on $Port..."
             python -m esp_harness console --port $Port --cmd "?stat" --json
             python -m esp_harness console --port $Port --cmd "?hw" --json

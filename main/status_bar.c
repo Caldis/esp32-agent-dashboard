@@ -206,8 +206,12 @@ void status_bar_update(status_bar_t *sb, const agent_state_t *st)
     } else {
         conn = CONN_OK;
     }
-    if (conn != sb->conn_state) {
-        sb->conn_state = conn;
+    /* Shared across all scenes: switching from a stale agent scene to a
+     * standalone clock/weather scene must always clear the global glow. */
+    static int s_glow_conn = -1;
+    sb->conn_state = conn;
+    if (conn != s_glow_conn) {
+        s_glow_conn = conn;
         if (conn == CONN_OK)           ui_glow_sustain_clear();
         else if (conn == CONN_WAITING) ui_glow_sustain(&UI_GLOW_WAITING);
         else                           ui_glow_sustain(&UI_GLOW_LOST);

@@ -49,6 +49,7 @@
 #include "buttons.h"
 #include "pwr_key.h"
 #include "button_router.h"
+#include "touch_input.h"
 #include "theme.h"
 #include "harness/agent_commands.h"
 
@@ -291,6 +292,7 @@ void app_main(void)
      * cycles environment scenes in registration order (dashboard →
      * overview → …), skipping the takeovers. */
     scene_fw_register(&scene_dashboard);
+    scene_fw_register(&scene_telemetry);
     /* v5.2: scene_overview (wire id "idle") is RETIRED — with one agent
      * it showed a lone "1", and its fleet rollup belongs in a dashboard
      * summary row. The BOOT cycle is now just dashboard ↔ weather
@@ -316,6 +318,8 @@ void app_main(void)
     extern void scene_auto_switch_cb(lv_timer_t *t);
     lv_timer_create(scene_auto_switch_cb, 500, NULL);
 
+    touch_input_init();
+
     bsp_display_unlock();
 
     if (!buttons_init()) {
@@ -325,7 +329,11 @@ void app_main(void)
     /* PWR (AXP2101) is best-effort: if the PMU doesn't answer, the other
      * two keys still route. */
     pwr_key_init();
+    bsp_display_lock(-1);
     nav_dots_init();
+    const scene_t *cur_sc = scene_fw_current();
+    if (cur_sc && cur_sc->id) nav_dots_set_scene(cur_sc->id);
+    bsp_display_unlock();
     button_router_init();
 
     /* If config picked a non-default starting scene, honour it. */

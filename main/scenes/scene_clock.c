@@ -536,6 +536,12 @@ static void clock_tick(lv_timer_t *t)
     if (!st) return;
 
     char buf[16];
+    char datebuf[24] = "";
+    int8_t batt_pct = -1;
+    bool vbus_present = true;
+    bool wx_valid = false;
+    int16_t wx_temp = 0;
+    int16_t wx_code = 0;
     int  event = 0;                    /* 0 none, PUSH_START+1, PUSH_END+1 */
     char ev_kind[AGENT_KIND_MAX] = "";
     char ev_label[PUSH_LABEL_MAX] = "";
@@ -544,6 +550,12 @@ static void clock_tick(lv_timer_t *t)
     agent_state_t *s = agent_state_get();
     status_bar_update(&st->sb, s);
     status_bar_format_time(buf, sizeof(buf), s);
+    status_bar_format_date(datebuf, sizeof(datebuf), s);
+    batt_pct = s->batt_pct;
+    vbus_present = s->vbus_present;
+    wx_valid = s->weather.valid;
+    wx_temp = s->weather.cur_temp;
+    wx_code = s->weather.cur_code;
     /* 锁内读（agent_state_active_count 自己不加锁，假定调用者持有）。 */
     int n_active = agent_state_active_count();
     int attn     = agent_state_attention();
@@ -641,10 +653,25 @@ static void clock_tick(lv_timer_t *t)
      * finishes; then toggle it 1 Hz. Hold it solid when motion is
      * reduced or before the host time syncs (buf[0]=='-'). Deduped so
      * we only invalidate the tiny colon region on an actual change. */
-    /* 常驻天气行。缓存比较后再写：tiny_ttf 标签一次 set_text 就是一次
-     * 失效 + 重新排版，而这行每分钟最多变一次。 */
-    char wxline[96];
-    scene_weather_mini_line(wxline, sizeof(wxline));
+    /* 常驻日期 + 天气 (+ 离电电量) 行。缓存比较后再写避免无效重绘。 */
+    char wxline[96] = "";
+    if (datebuf[0] && wx_valid) {
+        if (!vbus_present && batt_pct >= 0) {
+            snprintf(wxline, sizeof(wxline), "%s \xC2\xB7 %d\xC2\xB0 %s \xC2\xB7 %d%%",
+                     datebuf, (int)wx_temp, scene_weather_word(wx_code), (int)batt_pct);
+        } else {
+            snprintf(wxline, sizeof(wxline), "%s \xC2\xB7 %d\xC2\xB0 %s",
+                     datebuf, (int)wx_temp, scene_weather_word(wx_code));
+        }
+    } else if (wx_valid) {
+        scene_weather_mini_line(wxline, sizeof(wxline));
+    } else if (datebuf[0]) {
+        if (!vbus_present && batt_pct >= 0) {
+            snprintf(wxline, sizeof(wxline), "%s \xC2\xB7 %d%%", datebuf, (int)batt_pct);
+        } else {
+            snprintf(wxline, sizeof(wxline), "%s", datebuf);
+        }
+    }
     if (strcmp(wxline, st->cached_wx) != 0) {
         snprintf(st->cached_wx, sizeof(st->cached_wx), "%s", wxline);
         lv_label_set_text(st->wx_lbl, wxline);

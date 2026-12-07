@@ -37,12 +37,23 @@ extern "C" {
 #define AGENT_ENTRY_TOOL_MAX   16
 #define AGENT_ENTRY_COUNT       5   /* rolling transcript window per agent */
 #define AGENT_TOOL_MAX         24
+#define AGENT_MODEL_MAX        20
+#define AGENT_ASSET_MAX        24
 #define AGENT_HINT_MAX         96
 #define AGENT_PROMPT_ID_MAX    40
 #define AGENT_SPARK_SAMPLES    32   /* tokens sparkline window */
 #define AGENT_DEVICE_NAME_MAX  32
 #define AGENT_OWNER_MAX        32
 #define AGENT_DEFAULT_SCENE_MAX 16
+/* v8.0 cross-cutting telemetry profile (pushed via `dash usage`) */
+#define USAGE_BARS_COUNT        6
+#define USAGE_ASSETS_MAX        4
+#define USAGE_MODELS_MAX        3
+#define USAGE_ASSET_NAME_MAX   20
+#define USAGE_ASSET_KIND_TOOL   0
+#define USAGE_ASSET_KIND_SKILL  1
+#define USAGE_ASSET_KIND_MCP    2
+#define TELEMETRY_SUBPAGES      3
 /* v2.3.0: AWAITING takeover state — what kind of input the agent is
  * blocking on, plus 1-3 short context lines the takeover scene shows
  * under the headline. */
@@ -139,7 +150,39 @@ typedef struct {
      * re-rolled each time the agent hands the turn back. Index into the
      * table behind agent_awaiting_greeting(). */
     uint8_t         awaiting_greeting_idx;
+
+    /* v8.0: cross-cutting session enrichment from host TelemetryHub. */
+    char            model[AGENT_MODEL_MAX];     /* e.g. "opus-5-5", "g4-neon" */
+    uint8_t         ctx_pct;                    /* 0..100 context window occupancy */
+    uint8_t         subagents;                  /* spawned subagent count */
+    char            asset[AGENT_ASSET_MAX];     /* latest skill/mcp/tool label */
 } agent_slot_t;
+
+typedef struct {
+    uint8_t  kind;                              /* USAGE_ASSET_KIND_* */
+    char     name[USAGE_ASSET_NAME_MAX];
+    uint16_t count;
+} usage_asset_t;
+
+typedef struct {
+    bool          valid;
+    bool          persisted;                    /* restored from NVS before live push */
+    char          day[12];                      /* "YYYY-MM-DD" */
+    uint64_t      tok_in;
+    uint64_t      tok_cache;
+    uint64_t      tok_out;
+    uint8_t       cache_pct;                    /* 0..100 */
+    uint64_t      by_cc;
+    uint64_t      by_cx;
+    uint64_t      by_ag;
+    uint8_t       bars_6h[USAGE_BARS_COUNT];    /* 0..100 normalized 6h activity */
+    usage_asset_t assets[USAGE_ASSETS_MAX];
+    int           asset_count;
+    char          models[USAGE_MODELS_MAX][AGENT_MODEL_MAX];
+    int           model_count;
+    uint16_t      um_pending;                   /* united-memory pending proposals */
+    uint32_t      received_ms;
+} usage_state_t;
 
 /* v4.9: one day of the weather window. Temperatures are whole °C (the
  * panel shows integers; the bridge rounds). code is the WMO weather
@@ -249,6 +292,10 @@ typedef struct {
     /* v4.9: latest weather push (see weather_state_t above). */
     weather_state_t weather;
 
+    /* v8.0: cross-cutting telemetry profile (`dash usage`) + subpage index. */
+    usage_state_t   usage;
+    uint8_t         telemetry_subpage;
+
     /* Counters for `dash health` reply. */
     uint32_t      snapshots_received;
     uint32_t      snapshot_dropped_agents;
@@ -350,6 +397,11 @@ void agent_state_set_awaiting_summary(agent_slot_t *slot,
 void agent_state_set_awaiting_options(agent_slot_t *slot,
                                        const char *const *options,
                                        int option_count);
+
+/* v8.0: interactive touch helpers (take lock internally). */
+uint8_t agent_state_next_subpage(void);
+void    agent_state_set_subpage(uint8_t subpage);
+int     agent_state_cycle_focus(void);
 
 #ifdef __cplusplus
 }

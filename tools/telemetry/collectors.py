@@ -538,14 +538,32 @@ class TelemetryHub:
         mx = max(raw_6h) if raw_6h else 0
         usage.bars_6h = [int(round(v * 100 / mx)) if mx > 0 else 0 for v in raw_6h]
 
-        # Prioritize skills & MCPs alongside top tools
-        sorted_assets = sorted(
-            all_assets.items(),
-            key=lambda kv: (kv[1], 1 if kv[0][0] in ("skill", "mcp") else 0),
-            reverse=True,
+        # Magpie-style balanced cross-cutting top assets: surface top skills & MCPs
+        # alongside top tools so high-volume Read/Bash calls don't crowd them out.
+        skills = sorted(
+            [(k, c) for k, c in all_assets.items() if k[0] == "skill"],
+            key=lambda kv: kv[1], reverse=True,
         )
+        mcps = sorted(
+            [(k, c) for k, c in all_assets.items() if k[0] == "mcp"],
+            key=lambda kv: kv[1], reverse=True,
+        )
+        tools = sorted(
+            [(k, c) for k, c in all_assets.items() if k[0] == "tool"],
+            key=lambda kv: kv[1], reverse=True,
+        )
+        picked: list[tuple[tuple[str, str], int]] = []
+        picked.extend(skills[:2])
+        picked.extend(mcps[:2])
+        picked_keys = {k for k, _ in picked}
+        for item in sorted(all_assets.items(), key=lambda kv: kv[1], reverse=True):
+            if len(picked) >= 6:
+                break
+            if item[0] not in picked_keys:
+                picked.append(item)
+                picked_keys.add(item[0])
         usage.top_assets = [
-            AssetStat(kind=k, name=n, count=c) for (k, n), c in sorted_assets[:6]
+            AssetStat(kind=k, name=n, count=c) for (k, n), c in picked[:6]
         ]
         usage.active_models = [
             m for m, _ in sorted(model_recency.items(), key=lambda kv: kv[1], reverse=True)[:3]

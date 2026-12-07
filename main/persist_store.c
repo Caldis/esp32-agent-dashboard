@@ -165,6 +165,14 @@ void persist_store_load_all(void)
     uint32_t today_ymd = persist_store_local_ymd(st);
     if (have_tok && today_ymd > 0 && tok_blob.ymd == today_ymd) {
         st->tokens_today = tok_blob.tokens_today;
+        if (tok_blob.tokens_cc > 0 || tok_blob.tokens_cx > 0 || tok_blob.tokens_ag > 0) {
+            st->usage.by_cc = tok_blob.tokens_cc;
+            st->usage.by_cx = tok_blob.tokens_cx;
+            st->usage.by_ag = tok_blob.tokens_ag;
+            st->usage.tok_in = tok_blob.tokens_today;
+            st->usage.valid = true;
+            st->usage.persisted = true;
+        }
         s_last_tok_saved = tok_blob.tokens_today;
         s_last_tok_ymd = tok_blob.ymd;
         ESP_LOGI(TAG, "restored today tokens from NVS: %u (ymd=%u)",
@@ -252,6 +260,43 @@ void persist_store_save_weather(const weather_state_t *w)
     nvs_close(h);
 }
 
+void persist_store_save_usage(const usage_state_t *u)
+{
+    if (!u || !u->valid) return;
+    uint32_t now_ms = lv_tick_get();
+
+    agent_state_lock();
+    uint32_t ymd = persist_store_local_ymd(agent_state_get());
+    agent_state_unlock();
+
+    uint64_t tok = u->tok_in + u->tok_out;
+    if (ymd == 0 || tok == 0) return;
+
+    bool need = (ymd != s_last_tok_ymd) ||
+                (s_last_tok_saved == 0) ||
+                (tok >= s_last_tok_saved + TOK_SAVE_MIN_DELTA &&
+                 (now_ms - s_last_tok_save_ms) >= TOK_SAVE_MIN_MS);
+    if (!need) return;
+
+    nvs_handle_t h;
+    if (nvs_open(NVS_PERSIST_NS, NVS_READWRITE, &h) != ESP_OK) return;
+    persist_tok_blob_t tb;
+    memset(&tb, 0, sizeof(tb));
+    tb.magic = TOK_BLOB_MAGIC;
+    tb.ymd = ymd;
+    tb.tokens_today = tok;
+    tb.tokens_cc = u->by_cc;
+    tb.tokens_cx = u->by_cx;
+    tb.tokens_ag = u->by_ag;
+    if (nvs_set_blob(h, "tok_v1", &tb, sizeof(tb)) == ESP_OK) {
+        nvs_commit(h);
+        s_last_tok_saved = tok;
+        s_last_tok_ymd = ymd;
+        s_last_tok_save_ms = now_ms;
+    }
+    nvs_close(h);
+}
+
 void persist_store_tick(void)
 {
     uint32_t now_ms = lv_tick_get();
@@ -261,6 +306,9 @@ void persist_store_tick(void)
     uint32_t ep = current_epoch_locked(st);
     uint32_t ymd = persist_store_local_ymd(st);
     uint64_t tok = st->tokens_today;
+    uint64_t by_cc = st->usage.by_cc;
+    uint64_t by_cx = st->usage.by_cx;
+    uint64_t by_ag = st->usage.by_ag;
     agent_state_unlock();
 
     bool need_ep = (ep >= MIN_VALID_EPOCH) &&
@@ -284,6 +332,9 @@ void persist_store_tick(void)
         tb.magic = TOK_BLOB_MAGIC;
         tb.ymd = ymd;
         tb.tokens_today = tok;
+        tb.tokens_cc = by_cc;
+        tb.tokens_cx = by_cx;
+        tb.tokens_ag = by_ag;
         if (nvs_set_blob(h, "tok_v1", &tb, sizeof(tb)) == ESP_OK) {
             s_last_tok_saved = tok;
             s_last_tok_ymd = ymd;

@@ -71,6 +71,22 @@ static void go_scene_cb(void *arg)
     }
 }
 
+static void go_boot_toggle_cb(void *arg)
+{
+    (void)arg;
+    int dash_idx = scene_fw_find_by_id("dashboard");
+    int tel_idx  = scene_fw_find_by_id("telemetry");
+    if (dash_idx < 0) return;
+    int cur = scene_trans_target();
+    if (cur == dash_idx && tel_idx >= 0) {
+        scene_trans_switch(tel_idx);
+    } else if (cur != dash_idx) {
+        scene_trans_switch(dash_idx);
+    } else {
+        ui_glow_ping(&UI_GLOW_KEY);
+    }
+}
+
 static void go_scene(const char *id)
 {
     /* 只为入队持锁：lv_async_call 会碰 LVGL 内部链表，不是线程安全 API
@@ -78,6 +94,13 @@ static void go_scene(const char *id)
      * 跨任务传裸指针安全。 */
     bsp_display_lock(-1);
     lv_async_call(go_scene_cb, (void *)id);
+    bsp_display_unlock();
+}
+
+static void go_boot_toggle(void)
+{
+    bsp_display_lock(-1);
+    lv_async_call(go_boot_toggle_cb, NULL);
     bsp_display_unlock();
 }
 
@@ -106,7 +129,7 @@ void button_router_press(button_router_key_t key)
         /* 物理排列（左->右）是 BOOT, PWR, USER —— 不是命名顺序。顶部的
          * nav_dots 按物理位置排，所以映射必须跟着物理走，否则指示点会
          * 指向错误的键。 */
-        case ROUTER_KEY_BOOT: go_scene("dashboard"); break;  /* 左 */
+        case ROUTER_KEY_BOOT: go_boot_toggle();      break;  /* 左: dashboard <-> telemetry */
         case ROUTER_KEY_PWR:  go_scene("clock");     break;  /* 中 */
         case ROUTER_KEY_USER: go_scene("weather");   break;  /* 右 */
         default: break;

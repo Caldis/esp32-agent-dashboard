@@ -31,6 +31,9 @@ void persist_store_on_host_time(uint32_t epoch_utc, int32_t tz_offset_s, bool ha
 /* Persist latest weather snapshot to NVS (deduped + rate-limited). */
 void persist_store_save_weather(const weather_state_t *w);
 
+/* Persist today's per-agent token breakdown from `dash usage` (rate-limited). */
+void persist_store_save_usage(const usage_state_t *u);
+
 /* Periodically checkpoint current epoch & today's tokens to NVS (safe to call
  * from a 5s timer; internally throttled to >=15min for clock, >=60s/+5k for tokens). */
 void persist_store_tick(void);

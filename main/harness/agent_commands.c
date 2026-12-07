@@ -39,6 +39,7 @@
 #include "agent_snapshot_apply.h"
 #include "../agent_state.h"
 #include "../persist_store.h"
+#include "../touch_input.h"
 #include "../cjk_font.h"
 #include "../theme.h"
 #include "../tiny_json.h"
@@ -517,6 +518,141 @@ static int cmd_weather(const console_args_t *a)
     return 0;
 }
 
+/* ── dash usage (v8.0 cross-cutting telemetry profile) ───────────── */
+
+static int cmd_usage(const console_args_t *a)
+{
+    const char *end = NULL;
+    const char *json = json_arg(a, &end);
+    if (!json) return 0;
+
+    usage_state_t u;
+    memset(&u, 0, sizeof(u));
+    u.valid = true;
+    u.persisted = false;
+    u.received_ms = lv_tick_get();
+
+    tj_object_get_string(json, end, "day", u.day, sizeof(u.day));
+    double d = 0;
+    if (tj_object_get_double(json, end, "tok_in", &d) && d >= 0)    u.tok_in    = (uint64_t)d;
+    if (tj_object_get_double(json, end, "tok_cache", &d) && d >= 0) u.tok_cache = (uint64_t)d;
+    if (tj_object_get_double(json, end, "tok_out", &d) && d >= 0)   u.tok_out   = (uint64_t)d;
+    if (tj_object_get_double(json, end, "cache_pct", &d)) {
+        if (d < 0) d = 0;
+        if (d > 100) d = 100;
+        u.cache_pct = (uint8_t)d;
+    }
+    if (tj_object_get_double(json, end, "um", &d) && d >= 0) {
+        u.um_pending = (d > 65535.0) ? 65535u : (uint16_t)d;
+    }
+
+    tj_span_t by_v;
+    if (tj_object_find(json, end, "by", &by_v) && tj_value_is_object(by_v)) {
+        if (tj_object_get_double(by_v.begin, by_v.end, "cc", &d) && d >= 0) u.by_cc = (uint64_t)d;
+        if (tj_object_get_double(by_v.begin, by_v.end, "cx", &d) && d >= 0) u.by_cx = (uint64_t)d;
+        if (tj_object_get_double(by_v.begin, by_v.end, "ag", &d) && d >= 0) u.by_ag = (uint64_t)d;
+    }
+
+    tj_span_t bars_v;
+    if (tj_object_find(json, end, "bars", &bars_v) && tj_value_is_array(bars_v)) {
+        const char *cur = NULL;
+        tj_span_t it;
+        int i = 0;
+        while (i < USAGE_BARS_COUNT && tj_array_next(bars_v, cur, &it)) {
+            cur = it.end;
+            double bv = tj_value_double(it, 0.0);
+            if (bv < 0) bv = 0;
+            if (bv > 100) bv = 100;
+            u.bars_6h[i] = (uint8_t)bv;
+            i++;
+        }
+    }
+
+    tj_span_t assets_v;
+    if (tj_object_find(json, end, "assets", &assets_v) && tj_value_is_array(assets_v)) {
+        const char *cur = NULL;
+        tj_span_t it;
+        while (u.asset_count < USAGE_ASSETS_MAX && tj_array_next(assets_v, cur, &it)) {
+            cur = it.end;
+            if (!tj_value_is_object(it)) continue;
+            char kind_s[12] = {0};
+            char name_s[USAGE_ASSET_NAME_MAX] = {0};
+            double cnt = 0;
+            tj_object_get_string(it.begin, it.end, "t", kind_s, sizeof(kind_s));
+            tj_object_get_string(it.begin, it.end, "n", name_s, sizeof(name_s));
+            tj_object_get_double(it.begin, it.end, "c", &cnt);
+            if (!name_s[0]) continue;
+            usage_asset_t *ua = &u.assets[u.asset_count++];
+            if (strcmp(kind_s, "skill") == 0) ua->kind = USAGE_ASSET_KIND_SKILL;
+            else if (strcmp(kind_s, "mcp") == 0) ua->kind = USAGE_ASSET_KIND_MCP;
+            else ua->kind = USAGE_ASSET_KIND_TOOL;
+            cjk_utf8_lcpy(ua->name, name_s, sizeof(ua->name));
+            ua->count = (cnt < 0) ? 0u : (cnt > 65535.0 ? 65535u : (uint16_t)cnt);
+        }
+    }
+
+    tj_span_t models_v;
+    if (tj_object_find(json, end, "models", &models_v) && tj_value_is_array(models_v)) {
+        const char *cur = NULL;
+        tj_span_t it;
+        while (u.model_count < USAGE_MODELS_MAX && tj_array_next(models_v, cur, &it)) {
+            cur = it.end;
+            if (it.begin < it.end && *it.begin == '"') {
+                tj_value_string(it, u.models[u.model_count], AGENT_MODEL_MAX);
+                if (u.models[u.model_count][0]) u.model_count++;
+            }
+        }
+    }
+
+    agent_state_lock();
+    agent_state_t *st = agent_state_get();
+    st->usage = u;
+    uint64_t total_burn = u.tok_in + u.tok_out;
+    if (total_burn > st->tokens_today) {
+        st->tokens_today = total_burn;
+    }
+    agent_state_unlock();
+
+    persist_store_save_usage(&u);
+
+    console_reply_ok("{\"usage\":\"applied\",\"assets\":%d,\"models\":%d}",
+                     u.asset_count, u.model_count);
+    return 0;
+}
+
+static int cmd_tap(const console_args_t *a)
+{
+    if (a->argc >= 3 && a->argv[2]) {
+        if (strcmp(a->argv[2], "left") == 0) {
+            touch_input_trigger_swipe(1);
+            console_reply_ok("{\"swipe\":\"left\"}");
+            return 0;
+        }
+        if (strcmp(a->argv[2], "right") == 0) {
+            touch_input_trigger_swipe(-1);
+            console_reply_ok("{\"swipe\":\"right\"}");
+            return 0;
+        }
+    }
+    touch_input_trigger_tap();
+    console_reply_ok("{\"tap\":true}");
+    return 0;
+}
+
+static int cmd_subpage(const console_args_t *a)
+{
+    if (a->argc < 3 || !a->argv[2]) {
+        uint8_t next = agent_state_next_subpage();
+        console_reply_ok("{\"subpage\":%u}", (unsigned)next);
+        return 0;
+    }
+    int idx = atoi(a->argv[2]);
+    if (idx < 0) idx = 0;
+    agent_state_set_subpage((uint8_t)idx);
+    console_reply_ok("{\"subpage\":%u}", (unsigned)(idx % TELEMETRY_SUBPAGES));
+    return 0;
+}
+
 /* ── dash health ─────────────────────────────────────────────────── */
 
 static int cmd_health(const console_args_t *a)
@@ -636,7 +772,7 @@ static int cmd_dash(const console_args_t *a)
 {
     if (a->argc < 2) {
         console_reply_err("dash needs a subcommand "
-                          "(snapshot|prompt|event|tokens|idle|scene|config|time|weather|health|btn)");
+                          "(snapshot|prompt|event|tokens|usage|idle|scene|config|time|weather|health|btn|tap|subpage)");
         return 0;
     }
     const char *sub = a->argv[1];
@@ -644,6 +780,7 @@ static int cmd_dash(const console_args_t *a)
     else if (strcmp(sub, "prompt")   == 0) return cmd_prompt(a);
     else if (strcmp(sub, "event")    == 0) return cmd_event(a);
     else if (strcmp(sub, "tokens")   == 0) return cmd_tokens(a);
+    else if (strcmp(sub, "usage")    == 0) return cmd_usage(a);
     else if (strcmp(sub, "idle")     == 0) return cmd_idle(a);
     else if (strcmp(sub, "scene")    == 0) return cmd_scene(a);
     else if (strcmp(sub, "config")   == 0) return cmd_config(a);
@@ -651,6 +788,8 @@ static int cmd_dash(const console_args_t *a)
     else if (strcmp(sub, "weather")  == 0) return cmd_weather(a);
     else if (strcmp(sub, "health")   == 0) return cmd_health(a);
     else if (strcmp(sub, "btn")      == 0) return cmd_btn(a);
+    else if (strcmp(sub, "tap")      == 0) return cmd_tap(a);
+    else if (strcmp(sub, "subpage")  == 0) return cmd_subpage(a);
     console_reply_err("unknown dash subcommand: %s", sub);
     return 0;
 }
@@ -658,7 +797,7 @@ static int cmd_dash(const console_args_t *a)
 static const console_cmd_t s_cmd_dash = {
     "dash",
     cmd_dash,
-    "dash <snapshot|prompt|event|tokens|idle|scene|config|time|weather|health|btn> [json|id]"
+    "dash <snapshot|prompt|event|tokens|usage|idle|scene|config|time|weather|health|btn|tap|subpage> [json|id]"
 };
 
 void agent_commands_register(void)

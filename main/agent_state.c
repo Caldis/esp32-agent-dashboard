@@ -327,3 +327,35 @@ int agent_state_active_count(void)
     }
     return n;
 }
+
+uint8_t agent_state_next_subpage(void)
+{
+    agent_state_lock();
+    s_state.telemetry_subpage = (uint8_t)((s_state.telemetry_subpage + 1u) % TELEMETRY_SUBPAGES);
+    uint8_t v = s_state.telemetry_subpage;
+    agent_state_unlock();
+    return v;
+}
+
+void agent_state_set_subpage(uint8_t subpage)
+{
+    agent_state_lock();
+    s_state.telemetry_subpage = (uint8_t)(subpage % TELEMETRY_SUBPAGES);
+    agent_state_unlock();
+}
+
+int agent_state_cycle_focus(void)
+{
+    agent_state_lock();
+    int cur = s_state.focused_slot;
+    int next = -1;
+    for (int i = cur + 1; i < AGENT_SLOT_MAX; ++i) {
+        if (s_state.slots[i].in_use) {
+            next = i;
+            break;
+        }
+    }
+    s_state.focused_slot = next;
+    agent_state_unlock();
+    return next;
+}

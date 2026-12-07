@@ -197,6 +197,7 @@ typedef struct {
     bool       motion_ok;
     uint32_t   wx_stamp;                    /* 已渲染的 weather.received_ms */
     bool       wx_drawn;                    /* 已画过一次真实数据 */
+    bool       wx_persisted;                /* 上次渲染是否为 NVS 缓存态 */
     /* v5.1 时间锚点变形：右上角小钟 (26px) ↔ 共识姿态 (48px 顶部中央)
      * 的同实体位移+档位缩放。 */
     int        wtime_px;
@@ -728,7 +729,16 @@ static void render_weather(weather_scene_t *st, const weather_state_t *w)
     snprintf(buf, sizeof(buf), "%d°", (int)w->cur_temp);
     lv_label_set_text(st->temp_lbl, buf);
     lv_label_set_text(st->cond_lbl, scene_weather_word(w->cur_code));
-    lv_label_set_text(st->loc_lbl, w->loc[0] ? w->loc : "");
+    if (w->loc[0]) {
+        if (w->persisted) {
+            snprintf(buf, sizeof(buf), "%s \xC2\xB7 缓存", w->loc);
+            lv_label_set_text(st->loc_lbl, buf);
+        } else {
+            lv_label_set_text(st->loc_lbl, w->loc);
+        }
+    } else {
+        lv_label_set_text(st->loc_lbl, w->persisted ? "缓存" : "");
+    }
     /* 权威值同时落到屏幕——render 只可能在天气可见态跑（tick 门），
      * 顺手把任何历史透明残留修正掉。 */
     lv_obj_set_style_text_opa(st->temp_lbl, LV_OPA_COVER, 0);
@@ -875,8 +885,9 @@ static void weather_tick(lv_timer_t *t)
 
     /* 天气内容刷新 — 转场窗口外才动 DOM（图标重建会销毁子对象）。 */
     if (!in_trans && wx.valid
-        && (wx.received_ms != st->wx_stamp || !st->wx_drawn)) {
+        && (wx.received_ms != st->wx_stamp || !st->wx_drawn || wx.persisted != st->wx_persisted)) {
         st->wx_stamp = wx.received_ms;
+        st->wx_persisted = wx.persisted;
         render_weather(st, &wx);
     }
 

@@ -116,15 +116,12 @@ typedef struct {
      * Colour carries the state: teal=running, gold=your turn, dim=idle. */
     lv_obj_t *pulse_ring;        /* 72px outline ring */
     lv_obj_t *pulse_dot;         /* breathing inner dot */
+    lv_obj_t *ctx_arc;           /* v8.0: 92px outer context-window occupancy arc */
+    int       cached_ctx;        /* -1 = hidden, 0..100 = last rendered ctx_pct */
     uint32_t  pulse_color;       /* cached — restyle only on change */
     lv_obj_t *ambient_lbl;       /* status word */
-    /* (v5.8: ambient_proj / ambient_act retired — grey metadata lines
-     * under the word carried no glanceable signal.) */
-    /* v6.0: project chip ("cc esp32-agent-dashboard"), gold-state only —
-     * inherited from the retired awaiting takeover: it answers "WHO is
-     * waiting on me". Cached to avoid re-invalidating tiny_ttf labels
-     * every 500ms tick. */
     lv_obj_t *ambient_chip;
+    bool      ambient_chip_vis;  /* true whenever chip is shown (your_move or rich running) */
     char      cached_word[32];
     char      cached_chip[64];
     int       ambient_target_y;  /* last slide target; 0 = not yet placed */
@@ -146,6 +143,7 @@ static const char *short_kind(const char *kind)
     if (kind == NULL) return "ag";
     if (strcmp(kind, "claude-code") == 0) return "cc";
     if (strcmp(kind, "codex") == 0)       return "cx";
+    if (strcmp(kind, "antigravity") == 0) return "ag";
     if (strcmp(kind, "cursor") == 0)      return "cu";
     if (strcmp(kind, "aider") == 0)       return "ai";
     if (strcmp(kind, "windsurf") == 0)    return "ws";
@@ -250,6 +248,12 @@ static void compose_activity(const agent_slot_t *s, char *buf, size_t cap)
         return;
     }
     if (s->msg[0]) { cjk_utf8_lcpy(buf, s->msg, (unsigned)cap); return; }
+    if (s->model[0] && s->asset[0]) {
+        snprintf(buf, cap, "%s \xC2\xB7 %s", s->model, s->asset);
+        return;
+    }
+    if (s->model[0]) { cjk_utf8_lcpy(buf, s->model, (unsigned)cap); return; }
+    if (s->asset[0]) { cjk_utf8_lcpy(buf, s->asset, (unsigned)cap); return; }
     snprintf(buf, cap, "%s", s->status == AGENT_STATUS_RUNNING ? "运行中" : "-");
 }
 
@@ -407,16 +411,38 @@ static void render_single(dash_t *d, const agent_state_t *st,
         lv_obj_set_style_text_color(d->ambient_chip, lv_color_hex(pc), 0);
     }
 
-    /* Project chip — gold pose only: WHO is waiting on me. Project name
-     * from cwd (human-readable); session id "abcd:9f" (4 head + 2 tail,
-     * the v2.7.0 uniqueness format) only as fallback. */
+    /* v8.0: outer context-window occupancy arc (dirty-checked) */
+    int want_ctx = (one && one->ctx_pct > 0) ? (int)one->ctx_pct : -1;
+    if (want_ctx != d->cached_ctx) {
+        d->cached_ctx = want_ctx;
+        if (want_ctx > 0) {
+            uint32_t acol = (want_ctx >= 90) ? 0xD95B5B
+                          : (want_ctx >= 75) ? COL_GOLD_HI : COL_TEAL;
+            lv_arc_set_value(d->ctx_arc, want_ctx);
+            lv_obj_set_style_arc_color(d->ctx_arc, lv_color_hex(acol), LV_PART_INDICATOR);
+            lv_obj_clear_flag(d->ctx_arc, LV_OBJ_FLAG_HIDDEN);
+        } else {
+            lv_obj_add_flag(d->ctx_arc, LV_OBJ_FLAG_HIDDEN);
+        }
+    }
+
+    /* Chip line: gold pose shows WHO is waiting on me; running pose shows
+     * active model / asset / context so the single-agent view carries real
+     * cross-cutting telemetry at a glance. */
+    bool show_chip = false;
+    char chip[64] = "";
     if (your_move && one) {
-        char chip[64];
+        show_chip = true;
         const char *base = cwd_basename(one->cwd);
         if (base) {
-            char basetrunc[27];   /* UTF-8-safe: never split a CJK folder name */
+            char basetrunc[24];
             cjk_utf8_lcpy(basetrunc, base, sizeof(basetrunc));
-            snprintf(chip, sizeof(chip), "%s  %s", short_kind(one->kind), basetrunc);
+            if (one->ctx_pct >= 60) {
+                snprintf(chip, sizeof(chip), "%s  %s \xC2\xB7 %u%%",
+                         short_kind(one->kind), basetrunc, (unsigned)one->ctx_pct);
+            } else {
+                snprintf(chip, sizeof(chip), "%s  %s", short_kind(one->kind), basetrunc);
+            }
         } else {
             const char *sid = one->session_id;
             size_t sid_len = strlen(sid);
@@ -428,6 +454,27 @@ static void render_single(dash_t *d, const agent_state_t *st,
                          sid, sid + sid_len - 2);
             }
         }
+    } else if (one && one->status == AGENT_STATUS_RUNNING
+               && (one->model[0] || one->asset[0] || one->ctx_pct > 0)) {
+        show_chip = true;
+        if (one->model[0] && one->asset[0]) {
+            snprintf(chip, sizeof(chip), "%s  %s \xC2\xB7 %s",
+                     short_kind(one->kind), one->model, one->asset);
+        } else if (one->model[0] && one->ctx_pct > 0) {
+            snprintf(chip, sizeof(chip), "%s  %s \xC2\xB7 %u%%",
+                     short_kind(one->kind), one->model, (unsigned)one->ctx_pct);
+        } else if (one->model[0]) {
+            snprintf(chip, sizeof(chip), "%s  %s", short_kind(one->kind), one->model);
+        } else if (one->asset[0]) {
+            snprintf(chip, sizeof(chip), "%s  %s", short_kind(one->kind), one->asset);
+        } else {
+            snprintf(chip, sizeof(chip), "%s  CTX %u%%",
+                     short_kind(one->kind), (unsigned)one->ctx_pct);
+        }
+    }
+
+    d->ambient_chip_vis = show_chip;
+    if (show_chip) {
         if (strncmp(chip, d->cached_chip, sizeof(d->cached_chip)) != 0) {
             snprintf(d->cached_chip, sizeof(d->cached_chip), "%s", chip);
             lv_label_set_text(d->ambient_chip, chip);
@@ -437,7 +484,7 @@ static void render_single(dash_t *d, const agent_state_t *st,
         lv_obj_add_flag(d->ambient_chip, LV_OBJ_FLAG_HIDDEN);
     }
 
-    ambient_slide_to(d, (your_move && one) ? AMBIENT_Y_CHIP : AMBIENT_Y_CENTERED,
+    ambient_slide_to(d, show_chip ? AMBIENT_Y_CHIP : AMBIENT_Y_CENTERED,
                      !st->motion_reduced);
 }
 
@@ -544,29 +591,37 @@ static void render_fleet(dash_t *d, const agent_state_t *st)
         lv_obj_set_style_bg_color(r->dot, lv_color_hex(accent), 0);
 
         const char *base = cwd_basename(s->cwd);
-        char name[40];
-        if (base) cjk_utf8_lcpy(name, base, sizeof(name));
-        else {
+        char name[48];
+        const char *sk = short_kind(s->kind);
+        if (base) {
+            char basetrunc[32];
+            cjk_utf8_lcpy(basetrunc, base, sizeof(basetrunc));
+            snprintf(name, sizeof(name), "%s %s", sk, basetrunc);
+        } else {
             /* fall back to a short session id: first 4 + ':' + last 2 */
             size_t len = strlen(s->session_id);
-            if (len > 6) snprintf(name, sizeof(name), "%.4s:%s",
-                                  s->session_id, s->session_id + len - 2);
-            else         snprintf(name, sizeof(name), "%s",
-                                  s->session_id[0] ? s->session_id : "agent");
+            if (len > 6) snprintf(name, sizeof(name), "%s %.4s:%s",
+                                  sk, s->session_id, s->session_id + len - 2);
+            else         snprintf(name, sizeof(name), "%s %s",
+                                  sk, s->session_id[0] ? s->session_id : "agent");
         }
         lv_label_set_text(r->name_lbl, name);
 
         char meta[16];
+        uint32_t meta_col = waiting ? accent : COL_TEXT_DIM;
         if (waiting && s->awaiting_kind != AWAITING_NONE) {
             fmt_dur_s(meta, sizeof(meta), awaiting_elapsed_s(st, s));
         } else if (waiting) {
             snprintf(meta, sizeof(meta), "wait");
+        } else if (s->ctx_pct > 0) {
+            snprintf(meta, sizeof(meta), "%u%%", (unsigned)s->ctx_pct);
+            if (s->ctx_pct >= 90) meta_col = 0xD95B5B;
+            else if (s->ctx_pct >= 75) meta_col = COL_GOLD_HI;
         } else {
             fmt_tokens_short(meta, sizeof(meta), s->tokens_today);
         }
         lv_label_set_text(r->meta_lbl, meta);
-        lv_obj_set_style_text_color(r->meta_lbl,
-            lv_color_hex(waiting ? accent : COL_TEXT_DIM), 0);
+        lv_obj_set_style_text_color(r->meta_lbl, lv_color_hex(meta_col), 0);
 
         /* Activity line only exists in two-line layouts; hidden rows
          * would otherwise paint over the next card. */
@@ -623,7 +678,7 @@ static void tick(lv_timer_t *t)
      * 且 chip 墨底压到 352，装饰的让位量和无 chip 时完全不同。 */
     ui_deco_set_state(d->deco,
         fleet ? DASH_ST_FLEET
-              : (attn == AGENT_ATTN_ALERT ? DASH_ST_CHIP : DASH_ST_PLAIN));
+              : (d->ambient_chip_vis ? DASH_ST_CHIP : DASH_ST_PLAIN));
     ui_deco_set_pace(d->deco, (uint8_t)attn);
     if (attn == AGENT_ATTN_ALERT && d->deco_attn != AGENT_ATTN_ALERT)
         ui_deco_alert(d->deco);       /* 回合交还的那一下 */
@@ -731,6 +786,26 @@ static void init(scene_t *s, lv_obj_t *parent)
     lv_obj_set_style_radius(d->pulse_ring, LV_RADIUS_CIRCLE, 0);
     lv_obj_clear_flag(d->pulse_ring, LV_OBJ_FLAG_SCROLLABLE);
 
+    /* v8.0: concentric 92px context-window arc (hidden when ctx_pct == 0) */
+    d->ctx_arc = lv_arc_create(pbox);
+    lv_obj_remove_style_all(d->ctx_arc);
+    lv_obj_set_size(d->ctx_arc, 92, 92);
+    lv_obj_align(d->ctx_arc, LV_ALIGN_CENTER, 0, 0);
+    lv_arc_set_range(d->ctx_arc, 0, 100);
+    lv_arc_set_bg_angles(d->ctx_arc, 0, 360);
+    lv_arc_set_rotation(d->ctx_arc, 270);
+    lv_arc_set_value(d->ctx_arc, 0);
+    lv_obj_set_style_arc_width(d->ctx_arc, 4, LV_PART_MAIN);
+    lv_obj_set_style_arc_color(d->ctx_arc, lv_color_hex(0x25211E), LV_PART_MAIN);
+    lv_obj_set_style_arc_opa(d->ctx_arc, LV_OPA_COVER, LV_PART_MAIN);
+    lv_obj_set_style_arc_width(d->ctx_arc, 4, LV_PART_INDICATOR);
+    lv_obj_set_style_arc_color(d->ctx_arc, lv_color_hex(COL_TEAL), LV_PART_INDICATOR);
+    lv_obj_set_style_arc_opa(d->ctx_arc, LV_OPA_COVER, LV_PART_INDICATOR);
+    lv_obj_set_style_arc_rounded(d->ctx_arc, true, LV_PART_INDICATOR);
+    lv_obj_clear_flag(d->ctx_arc, LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_add_flag(d->ctx_arc, LV_OBJ_FLAG_HIDDEN);
+    d->cached_ctx = -1;
+
     d->pulse_dot = lv_obj_create(d->pulse_ring);
     lv_obj_remove_style_all(d->pulse_dot);
     lv_obj_set_size(d->pulse_dot, 18, 18);
@@ -758,6 +833,9 @@ static void init(scene_t *s, lv_obj_t *parent)
     d->ambient_chip = lv_label_create(d->ambient_grp);
     lv_obj_set_style_text_color(d->ambient_chip, lv_color_hex(COL_GOLD), 0);
     lv_obj_set_style_text_font(d->ambient_chip, ui_type(UI_T_LABEL), 0);
+    lv_label_set_long_mode(d->ambient_chip, LV_LABEL_LONG_DOT);
+    lv_obj_set_size(d->ambient_chip, UI_CONTENT_W, ui_type_line(UI_T_LABEL));
+    lv_obj_set_style_text_align(d->ambient_chip, LV_TEXT_ALIGN_CENTER, 0);
     lv_label_set_text(d->ambient_chip, "");
     lv_obj_align(d->ambient_chip, LV_ALIGN_TOP_MID, 0, AMBIENT_CHIP_Y);
     lv_obj_add_flag(d->ambient_chip, LV_OBJ_FLAG_HIDDEN);

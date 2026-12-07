@@ -7,6 +7,7 @@ extern "C" {
 #endif
 
 extern scene_t scene_dashboard;
+extern scene_t scene_telemetry;  /* v8.0 cross-cutting usage/assets/system */
 /* scene_overview retired in v5.2 — source kept, no longer built. */
 extern scene_t scene_weather;    /* v4.9 weather + clock combo */
 extern scene_t scene_clock;      /* v4 StandBy-style big clock */
