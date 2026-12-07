@@ -71,6 +71,9 @@ static void go_scene_cb(void *arg)
     }
 }
 
+/* Tab 0 (Agent 域): 从其他 Tab 进入落在 dashboard;
+ * 已在 Tab 0 时再按 BOOT，在所有子页间顺次轮换:
+ *   dashboard -> telemetry(用量) -> telemetry(资产) -> telemetry(系统) -> dashboard */
 static void go_boot_toggle_cb(void *arg)
 {
     (void)arg;
@@ -79,11 +82,22 @@ static void go_boot_toggle_cb(void *arg)
     if (dash_idx < 0) return;
     int cur = scene_trans_target();
     if (cur == dash_idx && tel_idx >= 0) {
+        agent_state_set_subpage(0);
         scene_trans_switch(tel_idx);
-    } else if (cur != dash_idx) {
-        scene_trans_switch(dash_idx);
+    } else if (cur == tel_idx && tel_idx >= 0) {
+        uint8_t sp = 0;
+        agent_state_lock();
+        sp = agent_state_get()->telemetry_subpage;
+        agent_state_unlock();
+        if (sp + 1u < TELEMETRY_SUBPAGES) {
+            agent_state_set_subpage((uint8_t)(sp + 1u));
+            ui_glow_ping(&UI_GLOW_KEY);
+        } else {
+            agent_state_set_subpage(0);
+            scene_trans_switch(dash_idx);
+        }
     } else {
-        ui_glow_ping(&UI_GLOW_KEY);
+        scene_trans_switch(dash_idx);
     }
 }
 

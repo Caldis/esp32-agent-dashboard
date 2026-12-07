@@ -25,32 +25,20 @@ def _lib_path() -> Path:
 
 # Windows: track both the lib object and its raw handle so we can release the DLL
 # before a rebuild — the linker cannot overwrite a locked .dll file.
-_loaded_lib = None    # previous ctypes.CDLL object (held to prevent GC before FreeLibrary)
-_loaded_handle = None  # corresponding HANDLE value
+_loaded_lib = None
+_loaded_handle = None
 
 def load_lib() -> ctypes.CDLL:
     global _loaded_lib, _loaded_handle
+    if _loaded_lib is not None:
+        return _loaded_lib
     lib_path = _lib_path()
-    # Windows: release the previously loaded DLL before rebuilding so the linker
-    # can overwrite the locked file.  Use proper HANDLE/BOOL types to avoid
-    # sign-extension of high-bit addresses on 64-bit Windows.
-    if platform.system() == "Windows" and _loaded_handle is not None:
-        _free = ctypes.windll.kernel32.FreeLibrary
-        _free.argtypes = [ctypes.wintypes.HANDLE]
-        _free.restype  = ctypes.wintypes.BOOL
-        handle = _loaded_handle
-        # Release the DLL first; clear references only after successful release
-        # to avoid a double-FreeLibrary if the call raises.
-        if not _free(handle):
-            raise OSError("FreeLibrary failed; .dll still locked")
-        _loaded_handle = None
-        _loaded_lib = None
-    # Unconditional rebuild — ensures stale .dll/.so never produces false green/red
+    # Build once per test process (dash_init resets full state cleanly)
     subprocess.run(["bash", (WASM / "build_native.sh").as_posix()], check=True)
     lib = ctypes.CDLL(str(lib_path))
+    _loaded_lib = lib
     if platform.system() == "Windows":
-        _loaded_lib    = lib          # keep reference alive until next FreeLibrary
-        _loaded_handle = lib._handle  # raw HANDLE for FreeLibrary
+        _loaded_handle = lib._handle
     lib.dash_init.restype = None
     lib.state_json.restype = ctypes.c_char_p
     return lib
@@ -171,8 +159,9 @@ def test_signals():
     assert json.loads(lib.drain_signals().decode()) == [], "signals should clear after drain"
     prompt = '{"id":"req1","tool":"Bash"}'
     feed(lib, 'dash prompt "' + prompt + '"')
-    sigs = json.loads(lib.drain_signals().decode())
-    assert any("scene_changed" in x and "prompt" in x for x in sigs), sigs
+    # v5.2+: prompt takeover is retired (wire-compatible no-op ACK, no scene switch)
+    assert b'"takeover":"retired"' in lib.last_reply(), lib.last_reply()
+    assert state(lib)["prompt"]["active"] is False
     print("ok test_signals")
 
 
@@ -216,40 +205,81 @@ def test_initial_scene():
     lib = load_lib()
     _decl_feed(lib)            # 声明 current_scene 等
     lib.dash_init()
-    assert lib.current_scene().decode() == "dashboard", lib.current_scene()
+    assert lib.current_scene().decode() == "clock", lib.current_scene()
     print("ok test_initial_scene")
 
 
-def test_manual_scene_semantics_and_prompt_restore():
-    """v4 场景契约:快照永不移动环境场景(旧 idle↔dashboard 自动切换已删);
-    prompt takeover 记住并恢复被覆盖的场景;dash scene 泛化切换。"""
+def test_manual_scene_semantics_and_prompt_retired():
+    """v8 场景契约:快照永不移动环境场景; prompt 接管已退役(不切场景);
+    dash scene 支持 dashboard / telemetry / clock / weather。"""
     lib = load_lib()
     _decl_feed(lib)
     lib.dash_init()
     # dash scene 手动切换
-    feed(lib, 'dash scene idle')
+    feed(lib, 'dash scene telemetry')
     assert lib.last_reply_is_err() == 0, lib.last_reply()
-    assert lib.current_scene().decode() == "idle", lib.current_scene()
-    # agent 出现:必须停在 idle,不被抢去 dashboard
+    assert lib.current_scene().decode() == "telemetry", lib.current_scene()
+    # agent 出现:必须停在 telemetry,不被快照抢走
     snap = ('{"agents":[{"kind":"claude-code","session_id":"m1",'
             '"status":"running","msg":"work"}],'
             '"totals":{"total":1,"running":1,"waiting":0}}')
     feed(lib, 'dash snapshot "' + snap + '"')
-    assert lib.current_scene().decode() == "idle", lib.current_scene()
-    # agent 清零:必须停在 dashboard,不被送回 idle
+    assert lib.current_scene().decode() == "telemetry", lib.current_scene()
+    # agent 清零:停在 dashboard
     feed(lib, 'dash scene dashboard')
     feed(lib, 'dash snapshot "{"agents":[],"totals":{"total":0,"running":0,"waiting":0}}"')
     assert lib.current_scene().decode() == "dashboard", lib.current_scene()
-    # prompt 从 idle 进入,清除后回 idle(不是 dashboard)
-    feed(lib, 'dash scene idle')
+    # prompt 接管已退役:停在原场景且 prompt_active 保持 false
+    feed(lib, 'dash scene clock')
     feed(lib, 'dash prompt "{"id":"p1","tool":"Bash"}"')
-    assert lib.current_scene().decode() == "prompt", lib.current_scene()
-    feed(lib, 'dash snapshot "{"agents":[],"totals":{"total":0},"prompt":null}"')
-    assert lib.current_scene().decode() == "idle", lib.current_scene()
+    assert lib.current_scene().decode() == "clock", lib.current_scene()
+    assert state(lib)["prompt"]["active"] is False
     # 未知 scene id → ERR
     feed(lib, 'dash scene nope')
     assert lib.last_reply_is_err() == 1, lib.last_reply()
-    print("ok test_manual_scene_semantics_and_prompt_restore")
+    print("ok test_manual_scene_semantics_and_prompt_retired")
+
+
+def test_v8_usage_enrichment_and_touch():
+    lib = load_lib()
+    _decl_feed(lib)
+    lib.dash_init()
+    usage = {
+        "day": "2026-12-07",
+        "tok_in": 120000, "tok_cache": 880000, "tok_out": 30000,
+        "cache_pct": 88,
+        "by": {"cc": 50000, "cx": 40000, "ag": 60000},
+        "bars": [0, 10, 25, 50, 80, 100],
+        "assets": [{"t": "skill", "n": "tdd", "c": 4}, {"t": "mcp", "n": "blender", "c": 2}],
+        "models": ["g4-neon", "opus-5-5"],
+        "um": 12,
+    }
+    feed(lib, 'dash usage "' + json.dumps(usage, separators=(",", ":")) + '"')
+    assert lib.last_reply_is_err() == 0, lib.last_reply()
+
+    snap = {
+        "agents": [{
+            "kind": "antigravity", "session_id": "ag1", "status": "running",
+            "cwd": "D:/Code/agentic", "msg": "v8", "tokens": 5000, "tokens_today": 150000,
+            "model": "g4-neon", "ctx": 64, "sub": 2, "asset": "skill:tdd",
+        }],
+        "totals": {"total": 1, "running": 1, "waiting": 0, "tokens": 5000, "tokens_today": 150000},
+    }
+    feed(lib, 'dash snapshot "' + json.dumps(snap, separators=(",", ":")) + '"')
+    s = state(lib)
+    assert s["usage"]["valid"] is True
+    assert s["usage"]["cache_pct"] == 88
+    assert s["usage"]["by"] == {"cc": 50000, "cx": 40000, "ag": 60000}
+    assert s["usage"]["assets"] == 2 and s["usage"]["models"] == 2 and s["usage"]["um"] == 12
+    sl = s["slots"][0]
+    assert sl["model"] == "g4-neon" and sl["ctx"] == 64 and sl["sub"] == 2 and sl["asset"] == "skill:tdd"
+
+    feed(lib, "dash subpage 2")
+    assert state(lib)["subpage"] == 2
+    feed(lib, "dash tap left")
+    sigs = json.loads(lib.drain_signals().decode())
+    assert any("swipe dir=left" in x for x in sigs), sigs
+    print("ok test_v8_usage_enrichment_and_touch")
 
 
 def test_tokenise_pathological():
@@ -290,6 +320,7 @@ if __name__ == "__main__":
     test_escaped_quote_snapshot_roundtrip()
     test_control_chars_in_value_escaped()
     test_initial_scene()
-    test_manual_scene_semantics_and_prompt_restore()
+    test_manual_scene_semantics_and_prompt_retired()
+    test_v8_usage_enrichment_and_touch()
     test_tokenise_pathological()
     print("ALL PASS")

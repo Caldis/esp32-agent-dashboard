@@ -237,3 +237,16 @@ void scene_prompt_return_home(void) {
     if (idx < 0 || idx >= s_scene_count) idx = 0;
     scene_fw_show(idx);
 }
+
+void shim_reset(void) {
+    memset(s_nvs, 0, sizeof(s_nvs));
+    s_nvs_dirty = 0;
+    s_sig_len = 0;
+    s_signals[0] = 0;
+    s_reply[0] = 0;
+    s_reply_is_err = 0;
+    s_cmd_count = 0;
+    s_cur_scene = -1;
+    s_pre_prompt_scene = -1;
+    strcpy(s_theme, "noir");
+}

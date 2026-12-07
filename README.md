@@ -25,7 +25,7 @@ breathing in the corner of your eye.
 
 <br>
 
-<img src="docs/img/v7/dashboard-your-turn.png" alt="Your turn — the gold pose, captured on the device" width="400">
+<img src="docs/img/v8/telemetry-usage.png" alt="v8.0 cross-cutting telemetry — captured 1:1 on the device" width="400">
 
 <sub>Every image in this README is a 1:1 capture from the running device.</sub>
 
@@ -66,33 +66,30 @@ status glyph everywhere — there is no icon zoo to learn.
 
 | | | |
 |:-:|:-:|:-:|
-| ![idle](docs/img/v7/dashboard-idle.png) | ![thinking](docs/img/v7/dashboard-thinking.png) | ![your turn](docs/img/v7/dashboard-your-turn.png) |
-| **dim** — 空闲, nothing running | **teal** — 思考中, agent working | **gold** — your move, project chip |
+| ![thinking](docs/img/v8/dashboard-thinking.png) | ![fleet](docs/img/v8/dashboard-fleet.png) | ![usage](docs/img/v8/telemetry-usage.png) |
+| **single** — context arc + model/asset chip | **fleet** — `cc`/`cx`/`ag` with ctx % & awaiting | **telemetry** — burn, cache %, 6h activity |
 
 The decoration layer keeps the same contract in a second dimension:
 it never takes colour, but its **tempo** follows attention — lock-on
 sweeps and scan beats run slow when idle, faster while agents run, and
 an emphasis sweep crosses the frame the instant a turn comes back.
 
-## Four views, touch + three keys (v8.0)
+## Three tabs, subpages inside each tab (v8.0)
 
-- **Dashboard** — single-agent pulse + outer context-window occupancy arc + active model/asset chip, or 2–4 agent fleet cards (`cc` / `cx` / `ag`) with context `%` and gold awaiting highlights.
-- **Telemetry** — cross-cutting profile across **Claude Code, Codex, and Antigravity** (3 tap-cycled subpages: **用量** total burn / cache hit % / per-agent bar / 6h histogram; **资产** top Skills / MCPs / Tools + active models; **系统** AXP2101 battery, PCF85063 RTC status, United Memory pending count, active sessions).
-- **Clock** — standalone StandBy face with date, weather, and unplugged battery %. Persisted across power-off by the on-board **PCF85063 hardware RTC** + NVS fallback (no Wi-Fi required; host `dash time` calibrates).
-- **Weather** — retro-futurist vector forecast persisted in NVS (`缓存` badge offline, live-refreshed on host connect).
+The top 3 indicator dots stay **1:1 spatially aligned** with the 3 physical keys (`BOOT` · `PWR` · `USER`). Pressing a key switches straight to its tab; **pressing the same key again cycles through that tab's subpages** (the active dot expands into a teal capsule pill when on a subpage):
 
-Navigate by **CST9217 touch** (swipe left/right across all 4 scenes, tap to switch telemetry subpages or focus a slot) or the **three physical keys** (`BOOT` = dashboard ↔ telemetry, `PWR` = clock, `USER` = weather).
-
-| Key | View | What it shows |
+| Key | Tab | Subpages & contents |
 |---|---|---|
-| **BOOT** | dashboard | The state view above. With 2–4 agents it becomes a fleet of per-project rows; waiting rows carry the gold. |
-| **PWR** | clock | Big host-synced clock, today's weather line, active/token footer. Also the retreat view when the host goes silent. |
-| **USER** | weather | Today + 4-day forecast, pushed by the bridge (Xiaomi weather route by default, region configurable). |
+| **BOOT** (left) | **Agent** | `dashboard` (single pulse + context arc, or 2–4 agent fleet) → `telemetry` **用量** (today burn / cache hit % / `cc`·`cx`·`ag` bar / 6h histogram) → **资产** (top Skills / MCPs / Tools + active models) → **系统** (AXP2101 battery, PCF85063 RTC, United Memory pending, active sessions) |
+| **PWR** (center) | **Clock** | Default standalone StandBy face with date, weather, and unplugged battery %. Persisted across power-off by **PCF85063 hardware RTC** + NVS fallback (no Wi-Fi required; retreats here after 1 min offline by default). |
+| **USER** (right) | **Weather** | Retro-futurist vector forecast persisted in NVS (`缓存` badge offline, live-refreshed on host connect). |
+
+**CST9217 touch** complements the keys: swipe left/right across the 3 top-level tabs, swipe up/down in Agent tab (`dashboard ↔ telemetry`), tap the bottom `tokens` footer on `dashboard`/`clock` to jump directly to Usage, or tap directly on `用量 / 资产 / 系统`.
 
 | | | |
 |:-:|:-:|:-:|
-| ![clock](docs/img/v7/clock.png) | ![weather](docs/img/v7/weather.png) | ![fleet](docs/img/v7/dashboard-fleet.png) |
-| **clock** | **weather** | **fleet** — 4 agents, one waiting |
+| ![clock](docs/img/v8/clock.png) | ![weather](docs/img/v8/weather.png) | ![system](docs/img/v8/telemetry-system.png) |
+| **clock** — RTC + date + weather | **weather** — NVS persisted forecast | **system** — PMU, RTC, UM pending |
 
 ## Under the hood
 

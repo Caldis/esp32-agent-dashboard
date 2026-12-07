@@ -136,10 +136,11 @@ def main() -> int:
     tz_off = -time.timezone if (time.daylight == 0) else -time.altzone
 
     try:
-        # 1. Baseline hardware & status probes + push time & real usage
+        # 1. Baseline hardware & status probes + push time, v8 defaults, & real usage
         def step_init(sess):
             stat_txt = _send(sess, "?stat")
             hw_txt = _send(sess, "?hw")
+            _push_json(sess, "config", {"default_scene": "clock", "offline_clock_min": 1})
             _push_json(sess, "time", {"epoch_unix": now_ep, "tz_offset_seconds": tz_off})
             u_resp = _push_json(sess, "usage", usage_wire)
             return stat_txt, hw_txt, u_resp
@@ -203,10 +204,10 @@ def main() -> int:
             _send(s, "dash scene dashboard"),
         ))
 
-        # 4. Telemetry Subpage 0 (Usage), 1 (Assets), 2 (System) — also verify `dash tap` & `dash btn boot`
+        # 4. Tab 0 subpage cycle via BOOT key:
+        #    dashboard -> telemetry(0: 用量) -> telemetry(1: 资产) -> telemetry(2: 系统) -> dashboard
         def step_tel0(sess):
-            _send(sess, "dash subpage 0")
-            _send(sess, "dash btn boot")  # dashboard -> telemetry toggle!
+            _send(sess, "dash btn boot")  # dashboard -> telemetry(0)
             time.sleep(0.9)
             return _send(sess, "?stat")
 
@@ -218,12 +219,12 @@ def main() -> int:
             report["screenshots"].append(str(p))
             print(f"[verify_v8] captured {p.name}", flush=True)
 
-        snap_and_capture("tel_assets", lambda s: _send(s, "dash tap"))  # subpage 0 -> 1 via tap!
-        snap_and_capture("tel_sys", lambda s: _send(s, "dash tap"))     # subpage 1 -> 2 via tap!
+        snap_and_capture("tel_assets", lambda s: _send(s, "dash btn boot"))  # subpage 0 -> 1 via BOOT!
+        snap_and_capture("tel_sys", lambda s: _send(s, "dash btn boot"))     # subpage 1 -> 2 via BOOT!
 
-        # 5. Clock (date + weather) & Weather — reached via swipe (`dash tap left`)!
-        snap_and_capture("clock", lambda s: _send(s, "dash tap left"))   # telemetry -> clock!
-        snap_and_capture("weather", lambda s: _send(s, "dash tap left")) # clock -> weather!
+        # 5. Horizontal swipe cycles 3 top-level tabs: Tab 0 (Agent) -> Tab 1 (Clock) -> Tab 2 (Weather)
+        snap_and_capture("clock", lambda s: _send(s, "dash tap left"))
+        snap_and_capture("weather", lambda s: _send(s, "dash tap left"))
 
         # 6. Perf check on idle telemetry view (reset window first, then measure pure idle)
         def step_perf(sess):
@@ -255,7 +256,7 @@ def main() -> int:
                                "tokens": 0, "tokens_today": usage_wire["tok_in"] + usage_wire["tok_out"]},
                 })
                 _send(sess, "dash subpage 0")
-                _send(sess, "dash scene dashboard")
+                _send(sess, "dash scene clock")
             run_cmd_batch(step_cleanup)
         except Exception as e:
             report["cleanup_error"] = str(e)

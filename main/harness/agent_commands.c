@@ -324,11 +324,11 @@ void agent_commands_load_config(void)
 {
     nvs_handle_t h;
     if (nvs_open(NVS_NAMESPACE, NVS_READONLY, &h) != ESP_OK) {
-        /* No config yet — set defaults. */
+        /* No config yet — set defaults (clock boots standalone without host). */
         agent_state_lock();
         agent_state_t *s = agent_state_get();
         strcpy(s->device_name, "DASHBOARD");
-        strcpy(s->default_scene, "dashboard");
+        strcpy(s->default_scene, "clock");
         agent_state_unlock();
         return;
     }
@@ -343,7 +343,7 @@ void agent_commands_load_config(void)
     if (nvs_get_str(h, "owner", s->owner, &cap) != ESP_OK) s->owner[0] = '\0';
     cap = sizeof(s->default_scene);
     if (nvs_get_str(h, "default_scene", s->default_scene, &cap) != ESP_OK) {
-        strcpy(s->default_scene, "dashboard");
+        strcpy(s->default_scene, "clock");
     }
     char theme_buf[16] = {0};
     cap = sizeof(theme_buf);

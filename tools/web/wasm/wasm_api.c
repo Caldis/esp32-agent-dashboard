@@ -13,6 +13,7 @@ extern int         shim_last_reply_is_err(void);
 extern const console_cmd_t *shim_find_cmd(const char *name);
 extern const char *shim_current_scene_id(void);
 extern const char *shim_drain_signals_json(void);
+extern void        shim_reset(void);
 
 const char *last_reply(void)        { return shim_last_reply(); }
 int         last_reply_is_err(void) { return shim_last_reply_is_err(); }
@@ -34,14 +35,23 @@ int dash_feed_line(const char *line) {
 }
 
 void dash_init(void) {
+    shim_reset();
     agent_state_init();
+    /* Re-zero agent_state on repeated calls within the same host process (Linux CI). */
+    agent_state_lock();
+    agent_state_t *st = agent_state_get();
+    memset(st, 0, sizeof(*st));
+    st->focused_slot = -1;
+    st->screensaver_min = 10;
+    st->offline_clock_min = 1;
+    st->host_tz_offset_seconds = 28800;
+    st->batt_pct = -1;
+    agent_state_unlock();
     agent_commands_register();     /* 经 shim 捕获命令表 */
-    agent_commands_load_config();  /* 设默认 device_name="DASHBOARD" 等 */
-    /* 模拟固件 main 启动:落到 default_scene(与设备初始场景一致,见
-     * esp32_agent_dashboard_main.c)。load_config 已把 default_scene 设为
-     * "dashboard"(无 NVS 时的默认)。 */
+    agent_commands_load_config();  /* 设默认 device_name="DASHBOARD", default_scene="clock" */
     int _idx = scene_fw_find_by_id(agent_state_get()->default_scene);
     if (_idx >= 0) scene_fw_show(_idx);
+    (void)shim_drain_signals_json(); /* 初始落地不污染后续测试的信号队列 */
 }
 
 static char s_state[4096];
@@ -157,12 +167,32 @@ const char *state_json(void) {
         n += json_str(o + n, cap - n, sl->msg);
         SAPP(",\"cwd\":");
         n += json_str(o + n, cap - n, sl->cwd);
-        SAPP(",\"tokens\":%llu,\"tokens_today\":%llu,\"awaiting\":\"%s\"}",
+        SAPP(",\"tokens\":%llu,\"tokens_today\":%llu,\"awaiting\":\"%s\"",
              (unsigned long long)sl->tokens_cumulative,
              (unsigned long long)sl->tokens_today,
              awaiting_str(sl->awaiting_kind));
+        SAPP(",\"model\":");
+        n += json_str(o + n, cap - n, sl->model);
+        SAPP(",\"ctx\":%u,\"sub\":%u,\"asset\":",
+             (unsigned)sl->ctx_pct, (unsigned)sl->subagents);
+        n += json_str(o + n, cap - n, sl->asset);
+        SAPP("}");
     }
-    SAPP("]}");
+    SAPP("],\"subpage\":%u,\"usage\":{\"valid\":%s,\"tok_in\":%llu,\"tok_cache\":%llu,"
+         "\"tok_out\":%llu,\"cache_pct\":%u,\"by\":{\"cc\":%llu,\"cx\":%llu,\"ag\":%llu},"
+         "\"assets\":%d,\"models\":%d,\"um\":%u}}",
+         (unsigned)s->telemetry_subpage,
+         s->usage.valid ? "true" : "false",
+         (unsigned long long)s->usage.tok_in,
+         (unsigned long long)s->usage.tok_cache,
+         (unsigned long long)s->usage.tok_out,
+         (unsigned)s->usage.cache_pct,
+         (unsigned long long)s->usage.by_cc,
+         (unsigned long long)s->usage.by_cx,
+         (unsigned long long)s->usage.by_ag,
+         s->usage.asset_count,
+         s->usage.model_count,
+         (unsigned)s->usage.um_pending);
 
     /* 确保末尾 NUL(SAPP 已维护 n <= cap-1,此处为防御性保障) */
     o[n < cap ? n : cap - 1] = '\0';
