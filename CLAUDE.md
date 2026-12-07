@@ -5,7 +5,15 @@ Run `esp-harness manifest --json` to discover all project capabilities.
 Do this at the start of every session.
 
 ## Development Cycle
-Run `esp-harness cycle` after code changes (build + flash + verify).
+- Fast iterate & flash on COM9: `pwsh tools/dev_flash.ps1 -Fast` (auto-reads `port` from `harness.json`, stops bridge, builds, flashes, drains boot log, probes `?stat` & `?hw`).
+- Automated real-hardware v8 visual & perf verification: `pwsh tools/verify_v8.ps1` (runs under `with_port.ps1`, verifies no reboot, pushes live `TelemetryHub` `dash usage` + snapshots, tests `dash btn boot` / `dash tap` / `dash tap left`, checks idle `?perf`, and saves 1:1 480×480 captures to `.harness/v8_*.png`).
+- Full golden cycle: `esp-harness cycle --port COM9`.
+
+## v8.0 Architecture Additions
+- **Hardware persistence (no Wi-Fi)**: `main/hw_rtc.c` (PCF85063 `I2C 0x51`) + `main/persist_store.c` (NVS namespace `dashpers`: timezone, 15-min epoch fallback, 5-day weather `wx_v1`, date-keyed per-agent daily tokens `tok_v1`) + AXP2101 (`0x34`) battery polling in `main/pwr_key.c`. Clock source priority at boot: PCF85063 → ESP32 SysRTC → NVS fallback → `TIME_SRC_NONE`. Host `dash time` calibrates all three.
+- **Cross-cutting telemetry (`tools/telemetry/`)**: Pure-stdlib `(mtime, size)`-cached collectors reading native Claude Code, Codex, and Antigravity transcripts + `united-memory` pending queue. Pushed via `UsagePoller` (`dash usage`) and merged into `snapshot_v1()` slots (`model`, `ctx`, `sub`, `asset`).
+- **4 scenes + CST9217 touch (`main/touch_input.c`)**: `dashboard`, `telemetry` (3 tap-cycled subpages: 用量/资产/系统), `clock`, `weather`. Swipe left/right cycles all 4 scenes; tap cycles telemetry subpage or dashboard focus; physical `BOOT` key toggles `dashboard ↔ telemetry`, `PWR` = `clock`, `USER` = `weather`.
+- **Serial note on Windows**: When opening COM9 directly from Python (`pyserial`), always set `ser.dtr = False; ser.rts = False` BEFORE `ser.open()`, otherwise ESP32-S3 USB-Serial/JTAG hard-resets on open.
 
 ## Adding Features
 - New scene: create `main/scenes/scene_<name>.c`, register in `esp32_agent_dashboard_main.c`

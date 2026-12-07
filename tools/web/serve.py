@@ -57,6 +57,9 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from mock_device_v1 import MockDeviceV1  # noqa: E402
 import hooks_admin  # noqa: E402
 from hooks_admin import state as hooks_state  # noqa: E402
+from telemetry import TelemetryHub  # noqa: E402
+
+_telemetry_hub = TelemetryHub()
 
 STATIC = Path(__file__).resolve().parent / "static"
 REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -464,6 +467,8 @@ class _Handler(http.server.BaseHTTPRequestHandler):
         path = self.path.split("?", 1)[0]
         if path == "/hooks":
             return self._json(_hooks_status())
+        if path == "/telemetry":
+            return self._json(_telemetry_hub.poll(min_interval_s=5.0).to_wire_dict())
         if path == "/state":
             return self._json(self._state())
         if path == "/events":

@@ -74,10 +74,14 @@ it never takes colour, but its **tempo** follows attention — lock-on
 sweeps and scan beats run slow when idle, faster while agents run, and
 an emphasis sweep crosses the frame the instant a turn comes back.
 
-## Three views, three keys
+## Four views, touch + three keys (v8.0)
 
-No menus, no gestures, no mode machinery: three physical keys, one view
-each. Pressing the key of the view you're on flashes the frame instead.
+- **Dashboard** — single-agent pulse + outer context-window occupancy arc + active model/asset chip, or 2–4 agent fleet cards (`cc` / `cx` / `ag`) with context `%` and gold awaiting highlights.
+- **Telemetry** — cross-cutting profile across **Claude Code, Codex, and Antigravity** (3 tap-cycled subpages: **用量** total burn / cache hit % / per-agent bar / 6h histogram; **资产** top Skills / MCPs / Tools + active models; **系统** AXP2101 battery, PCF85063 RTC status, United Memory pending count, active sessions).
+- **Clock** — standalone StandBy face with date, weather, and unplugged battery %. Persisted across power-off by the on-board **PCF85063 hardware RTC** + NVS fallback (no Wi-Fi required; host `dash time` calibrates).
+- **Weather** — retro-futurist vector forecast persisted in NVS (`缓存` badge offline, live-refreshed on host connect).
+
+Navigate by **CST9217 touch** (swipe left/right across all 4 scenes, tap to switch telemetry subpages or focus a slot) or the **three physical keys** (`BOOT` = dashboard ↔ telemetry, `PWR` = clock, `USER` = weather).
 
 | Key | View | What it shows |
 |---|---|---|

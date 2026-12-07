@@ -46,7 +46,7 @@ def load_lib() -> ctypes.CDLL:
         _loaded_handle = None
         _loaded_lib = None
     # Unconditional rebuild — ensures stale .dll/.so never produces false green/red
-    subprocess.run(["bash", str(WASM / "build_native.sh")], check=True)
+    subprocess.run(["bash", (WASM / "build_native.sh").as_posix()], check=True)
     lib = ctypes.CDLL(str(lib_path))
     if platform.system() == "Windows":
         _loaded_lib    = lib          # keep reference alive until next FreeLibrary

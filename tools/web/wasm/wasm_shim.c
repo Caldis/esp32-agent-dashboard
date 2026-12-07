@@ -16,6 +16,9 @@
 #include "nvs.h"
 #include "bsp/esp-bsp.h"
 #include "theme.h"            /* 经 -I main 及 -I main/harness;拉替身 lvgl.h */
+#include "agent_state.h"
+#include "persist_store.h"
+#include "touch_input.h"
 #include "button_router.h"    /* 经 -I main;dash btn 桩需要签名 */
 #include "harness/console_protocol.h"
 #include "harness/scene_framework.h"
@@ -173,9 +176,9 @@ const console_cmd_t *shim_find_cmd(const char *name) {
 }
 
 /* ── scene 桩 ───────────────────────────────────────────── */
-/* 与固件 app_main 注册顺序一致(v4):index 0 = dashboard(默认/回退)。 */
+/* 与固件 app_main 注册顺序一致:index 0 = dashboard(默认/回退)。 */
 static scene_t s_scenes[] = {
-    {"dashboard"}, {"idle"}, {"clock"}, {"prompt"}, {"awaiting"},
+    {"dashboard"}, {"telemetry"}, {"idle"}, {"clock"}, {"weather"}, {"prompt"}, {"awaiting"},
 };
 static const int s_scene_count = (int)(sizeof(s_scenes) / sizeof(s_scenes[0]));
 static int s_cur_scene = -1;
@@ -190,11 +193,31 @@ void scene_fw_show(int idx) {
     char buf[48]; snprintf(buf, sizeof(buf), "scene_changed id=%s", s_scenes[idx].id);
     signals_push(buf);
 }
+void scene_trans_switch(int idx) { scene_fw_show(idx); }
 const scene_t *scene_fw_current(void) {
     return (s_cur_scene < 0) ? NULL : &s_scenes[s_cur_scene];
 }
 const char *shim_current_scene_id(void) {
     return (s_cur_scene < 0) ? "" : s_scenes[s_cur_scene].id;
+}
+
+/* ── v8 persist_store + touch_input 桩 ──────────────────── */
+void persist_store_on_host_time(uint32_t epoch_utc, int32_t tz_offset_s, bool has_tz) {
+    agent_state_lock();
+    agent_state_t *st = agent_state_get();
+    if (epoch_utc > 0) {
+        st->host_epoch_unix = epoch_utc;
+        st->host_clock_received_ms = lv_tick_get();
+        st->time_source = TIME_SRC_HOST;
+    }
+    if (has_tz) st->host_tz_offset_seconds = tz_offset_s;
+    agent_state_unlock();
+}
+void persist_store_save_weather(const weather_state_t *w) { (void)w; }
+void persist_store_save_usage(const usage_state_t *u) { (void)u; }
+void touch_input_trigger_tap(void) { signals_push("tap"); }
+void touch_input_trigger_swipe(int dir) {
+    signals_push(dir >= 0 ? "swipe dir=left" : "swipe dir=right");
 }
 
 /* v4 prompt 起源记录/恢复 — 语义镜像 main/scenes/scene_prompt.c,

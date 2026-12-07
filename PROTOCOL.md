@@ -63,13 +63,16 @@ Periodic state push. Throttled by the bridge to ≤ 1 per 250 ms
 ```
 
 Field rules:
-- `agents[].kind` ∈ {`claude-code`, `codex`, `other`}. Device picks
-  a colour per kind from its palette.
-- `agents[].status` ∈ {`running`, `waiting`, `idle`}.
-- `agents[].entries[].tool` is the canonical tool name. Device may
-  render an icon based on it (Bash/Edit/Read/Grep/Write/...).
-- `last_active_unix` lets the device show "active 7 s ago" without
-  needing its own clock sync (still useful — see `dash time` below).
+- `agents[].kind` ∈ {`claude-code`, `codex`, `antigravity`, `cursor`, `aider`, `windsurf`, `copilot`, `qwen-code`, `other`}. Device picks
+  a colour and 2-letter tag (`cc`/`cx`/`ag`/...) per kind.
+- `agents[].status` ∈ {`running`, `waiting`, `idle`, `done`}.
+- `agents[].entries[].tool` is the canonical tool name.
+- `last_active_unix` lets the device show "active 7 s ago".
+- **v8.0 cross-cutting enrichment fields** (optional, populated by `TelemetryHub`):
+  - `agents[].model` — shortened active model name (e.g. `"opus-5-5"`, `"g4-neon"`, `"gpt-6.2-astra"`).
+  - `agents[].ctx` — integer `0..100` context window occupancy % (drives outer context arc on `dashboard` and fleet right-side `%` badge).
+  - `agents[].sub` — spawned subagent count for this session.
+  - `agents[].asset` — latest Skill / MCP / Tool asset label (e.g. `"skill:tdd"`, `"mcp:blender"`).
 
 Backwards compat: the flat v0 shape (`total`/`running`/`waiting`/
 `msg`/`entries[]`/`tokens`/`tokens_today`/`prompt`) is still
@@ -184,16 +187,50 @@ connection dot (red) stays visible on the clock. Any key exits and buys
 another `offline_clock_min` of browsing the stale views. 0 disables.
 Default 5, clamped to 0-255, persisted to NVS.
 
-### `dash time` (new in v1)
+### `dash time` (v1 + v8.0 hardware RTC persistence)
 
 ```json
 {
   "epoch_unix": 1779600000,
-  "tz_offset_seconds": -25200
+  "tz_offset_seconds": 28800
 }
 ```
 
-Lets device compute "active N s ago" + "today" rollover precisely.
+Calibrates ESP32 `gettimeofday()`, the on-board **PCF85063 hardware RTC** (`I2C 0x51`), and the NVS fallback timezone/epoch (`dashpers`). On subsequent cold boots without a host, the device immediately shows live wall time from PCF85063 (never `--:--`); host `dash time` acts strictly as periodic calibration.
+
+### `dash usage` (new in v8.0)
+
+Cross-cutting daily usage & asset profile pushed by `UsagePoller` (`tools/telemetry/collectors.py`) every 15 s (on change) and on reconnect. Drives `scene_telemetry` and persists per-agent daily totals (`by.cc`/`by.cx`/`by.ag`) in NVS (`tok_v1`):
+
+```json
+{
+  "day": "2026-12-07",
+  "tok_in": 1447625,
+  "tok_cache": 43768436,
+  "tok_out": 208779,
+  "cache_pct": 97,
+  "by": {"cc": 120000, "cx": 208525, "ag": 1447879},
+  "bars": [0, 0, 12, 42, 24, 100],
+  "assets": [
+    {"t": "skill", "n": "tdd", "c": 4},
+    {"t": "mcp", "n": "blender", "c": 3},
+    {"t": "tool", "n": "Read", "c": 117}
+  ],
+  "models": ["g4-neon", "gpt-6.2-sol", "opus-5-5"],
+  "um": 109
+}
+```
+
+### `dash tap` / `dash subpage` (new in v8.0)
+
+Host-side simulation of CST9217 capacitive touch gestures:
+- `dash tap` — triggers active-scene tap (cycles `telemetry` subpages `0→1→2`, or cycles `dashboard` focused slot).
+- `dash tap left` / `dash tap right` — swipes horizontally across the 4-scene ring (`dashboard ↔ telemetry ↔ clock ↔ weather`).
+- `dash subpage <0|1|2>` — directly selects `scene_telemetry` subpage (`0`=用量, `1`=资产, `2`=系统).
+
+### `?hw` (new in v8.0)
+
+Hardware peripheral & persistence self-check command returning JSON: I2C probe of AXP2101 (`0x34`), PCF85063 (`0x51`), CST9217 (`0x5A`), QMI8658 (`0x6B`); RTC validity & epoch; active clock source (`time.src`); battery % / charging / VBUS; NVS persisted weather & daily token totals.
 
 ### `dash health` (new in v1)
 

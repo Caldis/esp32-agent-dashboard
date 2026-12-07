@@ -45,15 +45,15 @@ class DeviceState:
 # (see claude_buddy_bridge.Bridge: pusher.push("push", {...})). It was missing
 # here, so the bridge logged `device ERR: dash: unknown verb 'push'` on every
 # tool call. It's fire-and-forget (no state, no EVT) — just ACK it.
-VERBS = {"snapshot", "prompt", "event", "tokens", "idle", "scene", "config",
-         "time", "health", "push"}
+VERBS = {"snapshot", "prompt", "event", "tokens", "usage", "weather",
+         "idle", "scene", "config", "time", "health", "push", "tap", "subpage"}
 
-# Verbs whose argv[2] is a raw string (scene id), not JSON.
-RAW_ARG_VERBS = {"scene"}
+# Verbs whose argv[2] is a raw string (scene id / direction / subpage), not JSON.
+RAW_ARG_VERBS = {"scene", "tap", "subpage"}
 
-# Mirrors the firmware's registered scene ids (v4). `dash scene <id>` rejects
+# Mirrors the firmware's registered scene ids. `dash scene <id>` rejects
 # anything else, same as scene_fw_find_by_id returning -1.
-SCENE_IDS = {"dashboard", "idle", "clock", "prompt", "awaiting"}
+SCENE_IDS = {"dashboard", "telemetry", "idle", "clock", "weather", "prompt", "awaiting"}
 
 
 class MockDeviceV1:
@@ -174,6 +174,18 @@ class MockDeviceV1:
             return
         if verb == "tokens":
             send('OK: {"updated":true}\n')
+            return
+        if verb == "usage":
+            send('OK: {"usage":"applied"}\n')
+            return
+        if verb == "weather":
+            send('OK: {"weather":"applied"}\n')
+            return
+        if verb == "tap":
+            send('OK: {"tap":true}\n')
+            return
+        if verb == "subpage":
+            send('OK: {"subpage":0}\n')
             return
         if verb == "config":
             for k in ("device_name", "owner", "theme", "screensaver_min"):
