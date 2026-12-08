@@ -20,19 +20,22 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
+import pytest
+
 try:
     import claude_buddy_bridge as cbb
     from esp_harness import client as eh_client
-except Exception as exc:  # esp_harness not importable → skip cleanly
-    print(f"[SKIP] cannot import bridge/esp_harness ({exc})")
+except Exception as exc:  # esp_harness not importable → skip cleanly via pytest.skip
     cbb = None  # type: ignore
     eh_client = None  # type: ignore
+    _IMPORT_ERR = str(exc)
+else:
+    _IMPORT_ERR = ""
 
 
 def _skip() -> bool:
     if cbb is None:
-        print("[SKIP] bridge import unavailable")
-        return True
+        pytest.skip(f"bridge/esp_harness import unavailable: {_IMPORT_ERR}")
     return False
 
 

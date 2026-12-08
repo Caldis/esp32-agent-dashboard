@@ -13,9 +13,9 @@
 
 #include "scene_trans.h"
 #include "agent_state.h"
-#include "anim/spring.h"
-#include "anim/apple_ease.h"
-#include "ui_motion.h"
+#include "harness/spring.h"
+#include "harness/apple_ease.h"
+#include "harness/ui_motion.h"
 
 #include <string.h>
 #include <stdio.h>

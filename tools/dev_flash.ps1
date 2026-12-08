@@ -15,6 +15,16 @@ $repo  = Split-Path $PSScriptRoot -Parent
 $state = Join-Path $env:TEMP 'claude_buddy_hook_state.json'
 
 if (-not $Port) {
+    $hlPath = Join-Path $repo 'hardware.local.json'
+    if (Test-Path $hlPath) {
+        try {
+            $hl = Get-Content $hlPath -Raw | ConvertFrom-Json
+            $def = $hl.default_board
+            if ($def -and $hl.boards.$def.port) { $Port = $hl.boards.$def.port }
+        } catch {}
+    }
+}
+if (-not $Port) {
     $hjPath = Join-Path $repo 'harness.json'
     if (Test-Path $hjPath) {
         try {
@@ -22,7 +32,10 @@ if (-not $Port) {
             if ($hj.port) { $Port = $hj.port }
         } catch {}
     }
-    if (-not $Port) { $Port = 'COM9' }
+}
+if (-not $Port) {
+    Write-Error "No serial port configured. Pass -Port <PORT> or create hardware.local.json."
+    exit 10
 }
 
 # 1. hook cooldown (1h ceiling; removed in finally long before that)

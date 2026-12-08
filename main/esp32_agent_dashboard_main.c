@@ -37,12 +37,13 @@
 
 #include "scenes/scenes.h"
 #include "scene_trans.h"
-#include "perf_mon.h"
+#include "harness/perf_mon.h"
+#include "harness/app_perf_probes.h"
 #include "ui_glow.h"
 #include "ui_deco.h"
 #include "ui_calib.h"
 #include "nav_dots.h"
-#include "ui_motion.h"
+#include "harness/ui_motion.h"
 #include "agent_state.h"
 #include "hw_rtc.h"
 #include "persist_store.h"
@@ -265,6 +266,7 @@ void app_main(void)
      * counting itself, i.e. a hard-coded 30). */
     harness_stat_bind_display(disp);
     perf_mon_init(disp);
+    app_perf_probes_register();
     ui_calib_init();          /* ?vis — 可见区原点标定尺（register 阶段） */
     ui_glow_register_cmds();  /* ?glow — 色散包络定格（同上，须在 listen 前） */
     ui_deco_register_cmds();  /* ?deco — 机能装饰层开关/增益（同上） */

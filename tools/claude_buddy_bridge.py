@@ -68,7 +68,20 @@ open_persistent_session = _esp_harness_client.open_persistent_session
 
 DEFAULT_LISTEN_HOST = "127.0.0.1"
 DEFAULT_LISTEN_PORT = 7321
-DEFAULT_SERIAL_PORT = "COM9"
+
+
+def _default_serial_port() -> str:
+    try:
+        from esp_harness.core.hardware_registry import lookup_local_port
+        p = lookup_local_port(project_dir=Path(__file__).resolve().parent.parent)
+        if p:
+            return p
+    except Exception:
+        pass
+    return "COM9"  # harness: allow-hardcode
+
+
+DEFAULT_SERIAL_PORT = _default_serial_port()
 DEFAULT_THROTTLE_MS = 250
 DEFAULT_KEEPALIVE_MS = 10_000
 DEFAULT_PERMISSION_TIMEOUT_S = 60.0
@@ -215,6 +228,10 @@ _SYMBOL_MAP = {
 def _renderable(cp: int) -> bool:
     if _FONT_CMAP is not None:
         return cp in _FONT_CMAP
+    # U+00B7 (middle dot, e.g. "深圳·福田") is baked into zh.ttf even though
+    # Python's strict gb2312 codec omits it.
+    if cp == 0x00B7:
+        return True
     # No font available (fresh clone / no fontTools): approximate with gb2312.
     try:
         chr(cp).encode("gb2312")

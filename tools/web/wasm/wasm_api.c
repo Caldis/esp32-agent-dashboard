@@ -5,8 +5,8 @@
 #include "agent_state.h"
 #include "agent_commands.h"
 #include "harness/console_protocol.h"
+#include "harness/console_tokenize.h"
 #include "harness/scene_framework.h"
-#include "g7_tokenise.h"
 
 extern const char *shim_last_reply(void);
 extern int         shim_last_reply_is_err(void);
@@ -21,17 +21,45 @@ const char *current_scene(void)     { return shim_current_scene_id(); }
 const char *drain_signals(void)     { return shim_drain_signals_json(); }
 
 int dash_feed_line(const char *line) {
+    if (!line) return -1;
     char buf[CONSOLE_MAX_LINE];
-    const char *argv[CONSOLE_MAX_ARGS];
+    size_t len = strlen(line);
+    if (len >= sizeof(buf)) len = sizeof(buf) - 1;
+    memcpy(buf, line, len);
+    buf[len] = '\0';
+
     console_args_t args;
-    args.argc = g7_tokenise(line, buf, sizeof(buf), argv, CONSOLE_MAX_ARGS);
-    for (int i = 0; i < args.argc; ++i) args.argv[i] = argv[i];
-    for (int i = args.argc; i < CONSOLE_MAX_ARGS; ++i) args.argv[i] = NULL;
-    if (args.argc < 1) return -1;
+    const char *err = console_tokenize(buf, &args);
+    if (err != NULL || args.argc < 1) return -1;
     const console_cmd_t *cmd = shim_find_cmd(args.argv[0]);
     if (!cmd) return -1;
     cmd->fn(&args);
     return 0;
+}
+
+/* Host-test helper: tokenize `line` via esp-harness's single-source
+ * `console_tokenize()` and join argv with 0x1f into `out[0..out_cap-1]`. */
+int g7_tokenise_join(const char *line, char *out, size_t out_cap) {
+    if (!line || !out || out_cap == 0) return 0;
+    out[0] = '\0';
+    char buf[CONSOLE_MAX_LINE];
+    size_t len = strlen(line);
+    if (len >= sizeof(buf)) len = sizeof(buf) - 1;
+    memcpy(buf, line, len);
+    buf[len] = '\0';
+
+    console_args_t args;
+    const char *err = console_tokenize(buf, &args);
+    if (err != NULL || args.argc <= 0) return 0;
+
+    size_t pos = 0;
+    for (int i = 0; i < args.argc; ++i) {
+        if (i > 0 && pos + 1 < out_cap) out[pos++] = '\x1f';
+        const char *s = args.argv[i];
+        while (*s && pos + 1 < out_cap) out[pos++] = *s++;
+    }
+    out[pos] = '\0';
+    return args.argc;
 }
 
 void dash_init(void) {

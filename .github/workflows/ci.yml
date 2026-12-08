@@ -1,16 +1,4 @@
-# Bridge roundtrip on every push / PR.
-#
-# Replays the canned docs/demo_inputs.jsonl through the bridge in
-# --dry-run mode and asserts the expected `dash <verb>` commands are
-# emitted. As a separate sanity check, also boots docs/mock_device.py
-# and confirms it accepts a `dash idle` over TCP.
-#
-# Firmware build is NOT in CI — cross-compiling ESP-IDF for ESP32-S3
-# inside a Linux GitHub-Actions runner is slow and runner-image-fragile.
-# The firmware-side parser is exercised through tools/mock_device_v1.py
-# (which mirrors esp-harness-core's console_protocol.c tokeniser exactly).
-# Real-hardware verification is manual: `python -m esp_harness build|flash|
-# screenshot` from PowerShell (see tools/web/README.md).
+# Bridge + native C data-layer + host tests on every push / PR.
 
 name: bridge roundtrip
 
@@ -18,35 +6,45 @@ on:
   push:
     branches: [master]
     paths:
+      - "main/**"
       - "tools/**"
-      - "docs/mock_device.py"
+      - "CMakeLists.txt"
+      - "harness.json"
       - "docs/demo_inputs.jsonl"
       - "PROTOCOL.md"
       - ".github/workflows/ci.yml"
   pull_request:
     paths:
+      - "main/**"
       - "tools/**"
-      - "tools/mock_device_v1.py"
+      - "CMakeLists.txt"
+      - "harness.json"
       - "docs/demo_inputs.jsonl"
       - "PROTOCOL.md"
+      - ".github/workflows/ci.yml"
   workflow_dispatch:
 
 permissions:
   contents: read
 
+env:
+  # Pin esp-harness to a known-good commit (update deliberately on upgrade).
+  ESP_HARNESS_REF: "master"
+
 jobs:
   roundtrip:
     runs-on: ubuntu-latest
-    timeout-minutes: 6
+    timeout-minutes: 8
 
     steps:
       - name: Checkout dashboard repo
         uses: actions/checkout@v4
 
-      - name: Checkout esp-harness (bridge runtime dependency)
+      - name: Checkout esp-harness (pinned foundation)
         uses: actions/checkout@v4
         with:
           repository: Caldis/esp-harness
+          ref: ${{ env.ESP_HARNESS_REF }}
           path: esp-harness
 
       - name: Set up Python
@@ -54,25 +52,27 @@ jobs:
         with:
           python-version: "3.12"
 
-      - name: Install bridge dependencies
+      - name: Install dependencies
         run: |
           python -m pip install --upgrade pip
-          pip install pyserial
+          pip install pyserial pytest ruff
           pip install -e esp-harness/tools/esp-harness/
 
-      - name: Mock device smoke — boots, accepts a dash idle, returns OK
+      - name: Build native C data-layer shared library against esp-harness v2
+        run: |
+          ESP_HARNESS_ROOT="$PWD/esp-harness" bash tools/web/wasm/build_native.sh
+
+      - name: Mock device smoke — boots, accepts dash idle, returns OK
         run: |
           set -euo pipefail
           python tools/mock_device_v1.py --port 9876 -v > mock-smoke.log 2>&1 &
           MOCK_PID=$!
-          # Wait for the listener to bind
           for i in 1 2 3 4 5 6 7 8; do
               if python -c "import socket;s=socket.socket();s.settimeout(0.3);s.connect(('127.0.0.1',9876))" 2>/dev/null; then
                   break
               fi
               sleep 0.3
           done
-          # Send a single `dash idle` and read the reply
           REPLY=$(python -c "
           import socket, sys
           s=socket.socket(); s.settimeout(2)
@@ -90,36 +90,18 @@ jobs:
           wait $MOCK_PID 2>/dev/null || true
           echo "$REPLY" | grep -q "^OK"
 
-      - name: Host tests — full suite (pytest tools/)
+      - name: Host tests — full suite (including C data-layer + E2E bridge contract)
         run: |
-          set -euo pipefail
-          pip install pytest
-          # tools/conftest.py puts tools/ on sys.path so the WHOLE suite
-          # collects in one run (bridge self-heal, hook_dispatch self-heal,
-          # snapshot, runtime, classifier, hooks_admin, web serve/datalayer,
-          # firmware-architecture). Previously CI ran only four files by name
-          # and silently skipped the rest.
-          python -m pytest tools/ -q
+          python -m pytest tools/ -v
 
-      - name: Bridge replay — dry run (asserts dash commands emitted)
+      - name: Bridge replay — dry run
         run: |
           set -euo pipefail
-          # tools/sample_session.jsonl is the canonical bridge-shaped
-          # event stream (type: snake_case, agent: kind, session_id, …).
-          # docs/demo_inputs.jsonl is the firmware-side demo runbook
-          # input (PascalCase Claude-Code-hook event names) — it's
-          # consumed by hook_dispatch.py, not directly by the bridge.
           python tools/claude_buddy_bridge.py replay tools/sample_session.jsonl \
               --dry-run --pace-ms 0 \
               > dry-run.log 2>&1
-          echo "── dry-run output ──"
-          cat dry-run.log
-          # The canned session contains 12 hook events spanning two
-          # agents (claude-code + codex), one permission prompt, one
-          # stop. Assert each expected dash verb shows up.
           grep -q "\[DRY\] dash snapshot" dry-run.log
           grep -q "\[DRY\] dash prompt"   dry-run.log
-          # And the bridge handler returned successfully for each line.
           grep -qE "\[replay\] [0-9]+ <- " dry-run.log
 
       - name: Upload logs on failure
@@ -131,3 +113,33 @@ jobs:
             dry-run.log
             mock-smoke.log
           if-no-files-found: ignore
+
+  windows-host-tests:
+    runs-on: windows-latest
+    timeout-minutes: 8
+
+    steps:
+      - name: Checkout dashboard repo
+        uses: actions/checkout@v4
+
+      - name: Checkout esp-harness
+        uses: actions/checkout@v4
+        with:
+          repository: Caldis/esp-harness
+          ref: ${{ env.ESP_HARNESS_REF }}
+          path: esp-harness
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install pyserial pytest
+          pip install -e esp-harness/tools/esp-harness/
+
+      - name: Run Windows-specific + cross-platform host tests
+        run: |
+          python -m pytest tools/ -v

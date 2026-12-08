@@ -69,6 +69,19 @@ CASES = [
 ]
 
 
+import pytest
+
+
+@pytest.mark.parametrize(
+    "label,args,want",
+    CASES,
+    ids=[c[0] for c in CASES],
+)
+def test_classify_awaiting_cases(label: str, args: tuple[str, str, str, str], want: str) -> None:
+    kind, _ctx = classify_awaiting(*args)
+    assert kind == want, f"{label}: got {kind!r}, want {want!r}"
+
+
 def main() -> int:
     fails = 0
     for label, args, want in CASES:

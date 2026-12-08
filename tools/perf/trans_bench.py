@@ -51,34 +51,44 @@ from datetime import datetime
 from pathlib import Path
 
 try:
+    from esp_harness.core.config import load_config
     from esp_harness.core.console_session import ConsoleSession
+    from esp_harness.core.ports import resolve_port
 except ImportError:
-    sys.exit("esp_harness not importable — pip install -e D:/Code/esp-harness/tools/esp-harness")
+    sys.exit("esp_harness not importable — pip install -e ../esp-harness/tools/esp-harness")
 
 THIS_DIR = Path(__file__).resolve().parent
 REPO = THIS_DIR.parents[1]
 RESULTS_DIR = THIS_DIR / "results"
 
-# (key, transition, (expected outro held, expected intro held))
-# 第一按只用来把设备归位到 dashboard（已在位时是一次辉光 ping），不计入。
+# (cmd, transition, (expected outro held, expected intro held))
+# v8: BOOT on dashboard toggles subpage into telemetry, so normalize via
+# explicit `dash scene dashboard` first, then exercise all 6 directed pairs
+# plus the v8 Tab-0 subpage toggle (dashboard->telemetry->dashboard).
 PRESSES = [
-    ("boot", None, None),
-    ("pwr",  "dashboard->clock", (4, 4)),
-    ("user", "clock->weather",   (0, 0)),
-    ("boot", "weather->dashboard", (0, 0)),
-    ("user", "dashboard->weather", (0, 0)),
-    ("pwr",  "weather->clock",   (0, 0)),
-    ("boot", "clock->dashboard", (4, 4)),
+    ("dash scene dashboard", None, None),
+    ("dash btn pwr",  "dashboard->clock", (4, 4)),
+    ("dash btn user", "clock->weather",   (0, 0)),
+    ("dash btn boot", "weather->dashboard", (0, 0)),
+    ("dash btn user", "dashboard->weather", (0, 0)),
+    ("dash btn pwr",  "weather->clock",   (0, 0)),
+    ("dash btn boot", "clock->dashboard", (4, 4)),
 ]
 
 HELD_RE = re.compile(r"(outro|intro)\s+(\w+):\s+(\d+)/(\d+) held")
 
 
 def device_port() -> str:
-    try:
-        return json.loads((REPO / "harness.json").read_text("utf-8")).get("port", "COM9")
-    except Exception:
-        return "COM9"
+    cfg = load_config(REPO)
+    port, _ = resolve_port(
+        None,
+        config_port=cfg.port if cfg and cfg.port else None,
+        board=cfg.board if cfg and cfg.board else None,
+        project_dir=REPO,
+    )
+    if not port:
+        sys.exit("No serial port resolved — pass --port or create hardware.local.json")
+    return port
 
 
 def git_describe() -> str:
@@ -103,11 +113,11 @@ def measure(port: str, settle_s: float, bake: str) -> dict:
         start_stat = parse_stat(s.send("?stat").text)
         bake_reply = parse_stat(s.send(f"?bake {bake}").text)
         s.send("?ghost")                       # 读掉历史计数，本次运行从 0 记
-        for key, label, expect in PRESSES:
+        for cmd, label, expect in PRESSES:
             s.send("?perf")                    # 清窗
-            r = s.send(f"dash btn {key}")
+            r = s.send(cmd)
             if not r.ok:
-                problems.append(f"{label or 'normalize'}: dash btn {key} -> ERR {r.text}")
+                problems.append(f"{label or 'normalize'}: {cmd} -> ERR {r.text}")
             time.sleep(settle_s)
             r = s.send("?perf")
             if label is None:

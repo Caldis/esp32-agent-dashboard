@@ -25,7 +25,7 @@
  */
 
 #include "ui_glow.h"
-#include "ui_motion.h"
+#include "harness/ui_motion.h"
 #include "ui_screen.h"
 #include "theme.h"
 

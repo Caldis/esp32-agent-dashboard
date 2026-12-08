@@ -42,7 +42,7 @@
 #include "../touch_input.h"
 #include "../cjk_font.h"
 #include "../theme.h"
-#include "../tiny_json.h"
+#include "harness/tiny_json.h"
 #include "../button_router.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"

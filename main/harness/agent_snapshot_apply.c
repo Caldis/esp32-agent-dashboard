@@ -4,7 +4,7 @@
 
 #include "agent_snapshot_apply.h"
 
-#include "../tiny_json.h"
+#include "harness/tiny_json.h"
 
 #include <string.h>
 

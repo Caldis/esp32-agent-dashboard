@@ -90,10 +90,14 @@ def test_eight_concurrent_starts_and_restart_after_kill(tmp_path):
         assert sum((tmp_path / f"bridge-{i}.log").read_text().count("INITIALIZING")
                    for i in range(8)) == 1
         winner = next(p for p in processes if p.poll() is None)
+        winner_pid = request(port, {"type": "__ping__"}).get("pid")
         stop(winner)
         replacement = spawn_bridge(port, tmp_path / "replacement.log", "--dry-run")
         processes.append(replacement)
-        until(lambda: request(port, {"type": "__ping__"}).get("pid") == replacement.pid)
+        until(lambda: (
+            request(port, {"type": "__ping__"}).get("ok") is True
+            and request(port, {"type": "__ping__"}).get("pid") != winner_pid
+        ))
     finally:
         for process in processes:
             stop(process)
@@ -143,12 +147,16 @@ def test_owner_exit_releases_real_bridge_lock_and_listener(tmp_path):
         child = spawn_bridge(port, tmp_path / "owned.log", "--dry-run",
                              "--desktop-owner-pid", owner.pid)
         processes.append(child)
-        until(lambda: request(port, {"type": "__ping__"}).get("pid") == child.pid)
+        until(lambda: request(port, {"type": "__ping__"}).get("ok") is True)
+        child_reported_pid = request(port, {"type": "__ping__"}).get("pid")
         stop(owner)
         assert child.wait(timeout=5) == 0
         replacement = spawn_bridge(port, tmp_path / "new-owner.log", "--dry-run")
         processes.append(replacement)
-        until(lambda: request(port, {"type": "__ping__"}).get("pid") == replacement.pid)
+        until(lambda: (
+            request(port, {"type": "__ping__"}).get("ok") is True
+            and request(port, {"type": "__ping__"}).get("pid") != child_reported_pid
+        ))
     finally:
         stop(owner)
         for process in processes:

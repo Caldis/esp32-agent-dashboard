@@ -24,14 +24,17 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
+import pytest
 import hook_dispatch  # noqa: E402
 
 try:
     from claude_buddy_bridge import SessionRegistry, _pid_alive
-except Exception as exc:  # esp_harness not importable in this env → skip cleanly
-    print(f"[SKIP] cannot import claude_buddy_bridge ({exc})")
+except Exception as exc:  # esp_harness not importable in this env → pytest skip
     SessionRegistry = None  # type: ignore
     _pid_alive = None  # type: ignore
+    _IMPORT_ERR = str(exc)
+else:
+    _IMPORT_ERR = ""
 
 
 # ── hook_dispatch: ancestor walk ─────────────────────────────────────────────
@@ -77,13 +80,13 @@ def test_find_agent_pid_returns_int():
 
 def test_pid_alive_own_process():
     if _pid_alive is None:
-        return
+        pytest.skip(f"claude_buddy_bridge unavailable: {_IMPORT_ERR}")
     assert _pid_alive(os.getpid()) is True
 
 
 def test_pid_alive_exited_child_is_false():
     if _pid_alive is None:
-        return
+        pytest.skip(f"claude_buddy_bridge unavailable: {_IMPORT_ERR}")
     p = subprocess.Popen([sys.executable, "-c", "pass"])
     p.wait(timeout=30)
     assert _pid_alive(p.pid) is False
@@ -91,7 +94,7 @@ def test_pid_alive_exited_child_is_false():
 
 def test_pid_alive_zero_is_unknown():
     if _pid_alive is None:
-        return
+        pytest.skip(f"claude_buddy_bridge unavailable: {_IMPORT_ERR}")
     assert _pid_alive(0) is None
     assert _pid_alive(-5) is None
 
@@ -106,7 +109,7 @@ def _aged_session(reg, sid, *, pid, age_s=60):
 
 def test_sweep_dead_drops_only_dead_pids():
     if SessionRegistry is None:
-        return
+        pytest.skip(f"claude_buddy_bridge unavailable: {_IMPORT_ERR}")
     reg = SessionRegistry()
     _aged_session(reg, "dead", pid=11111)
     _aged_session(reg, "alive", pid=22222)
@@ -123,7 +126,7 @@ def test_sweep_dead_respects_grace_window():
     """A dead pid inside the grace window is NOT dropped yet (its own events
     may still be in flight, e.g. right after a pid re-attach)."""
     if SessionRegistry is None:
-        return
+        pytest.skip(f"claude_buddy_bridge unavailable: {_IMPORT_ERR}")
     reg = SessionRegistry()
     reg.upsert("claude-code", "fresh", status="running")
     reg.set_agent_pid("claude-code", "fresh", 33333)   # last_active = now
@@ -135,7 +138,7 @@ def test_sweep_dead_unknown_verdict_keeps_session():
     """alive_fn returning None (probe failed) must NOT drop — only an
     unambiguous dead verdict does; sweep_stale covers the rest."""
     if SessionRegistry is None:
-        return
+        pytest.skip(f"claude_buddy_bridge unavailable: {_IMPORT_ERR}")
     reg = SessionRegistry()
     _aged_session(reg, "murky", pid=44444)
     assert reg.sweep_dead(alive_fn=lambda pid: None) == 0
@@ -144,7 +147,7 @@ def test_sweep_dead_unknown_verdict_keeps_session():
 
 def test_set_agent_pid_does_not_create_sessions():
     if SessionRegistry is None:
-        return
+        pytest.skip(f"claude_buddy_bridge unavailable: {_IMPORT_ERR}")
     reg = SessionRegistry()
     reg.set_agent_pid("claude-code", "ghost", 55555)
     assert reg._sessions == {}
@@ -154,7 +157,7 @@ def test_set_agent_pid_does_not_create_sessions():
 
 def test_bridge_event_attaches_agent_pid():
     if SessionRegistry is None:
-        return
+        pytest.skip(f"claude_buddy_bridge unavailable: {_IMPORT_ERR}")
     from claude_buddy_bridge import _build_stack, Settings
     settings = Settings(throttle_ms=250, keepalive_ms=10000,
                         permission_timeout_s=60.0, device_name="x", owner="y",

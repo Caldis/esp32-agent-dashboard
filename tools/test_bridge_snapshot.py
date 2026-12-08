@@ -16,11 +16,16 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
+import pytest
+
 try:
     from claude_buddy_bridge import SessionRegistry, WIRE_MAX_BYTES
-except Exception as exc:  # esp_harness not importable in this env → skip cleanly
-    print(f"[SKIP] cannot import claude_buddy_bridge ({exc})")
+except Exception as exc:  # esp_harness not importable in this env → pytest.skip
     SessionRegistry = None  # type: ignore
+    WIRE_MAX_BYTES = 1024
+    _IMPORT_ERR = str(exc)
+else:
+    _IMPORT_ERR = ""
 
 
 def _wire_size(snap: dict) -> int:

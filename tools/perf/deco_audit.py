@@ -82,18 +82,14 @@ FLEET = ('{"agents":[{"kind":"claude-code","session_id":"a1","status":"running",
          '{"kind":"cursor","session_id":"c3","status":"running","cwd":"/x/c"}]}')
 EMPTY = '{"agents":[]}'
 
-# (名字, 按键, 快照, 比例上限覆盖)
-# 按键映射见 CLAUDE.md：BOOT=dashboard PWR=clock USER=weather
-#
-# clock 的顶带【刻意贴顶缘】（v7.5 的决定：它上移到 y64 才不再读作"悬在
-# 半空的一横"），所以 33/95 的不对称是设计意图不是缺陷。豁免写在这里而
-# 不是放宽全局阈值——一条豁免要有名字和理由，才不会变成默认。
+# (名字, 场景id, 快照, 比例上限覆盖)
+# v8 起 dash btn boot 在 dashboard 上会切换子页到 telemetry，因此改用确定性的 `dash scene <id>`。
 CASES = [
-    ("dashboard-plain", "boot", EMPTY, None),
-    ("dashboard-chip",  "boot", AWAIT, None),
-    ("dashboard-fleet", "boot", FLEET, None),
-    ("clock",           "pwr",  EMPTY, 3.4),
-    ("weather",         "user", EMPTY, None),
+    ("dashboard-plain", "dashboard", EMPTY, None),
+    ("dashboard-chip",  "dashboard", AWAIT, None),
+    ("dashboard-fleet", "dashboard", FLEET, None),
+    ("clock",           "clock",     EMPTY, 3.4),
+    ("weather",         "weather",   EMPTY, None),
 ]
 
 
@@ -173,9 +169,9 @@ def diff_image(full: Image.Image, content: Image.Image) -> Image.Image:
 def audit_case(name: str, key: str, snap: str, keep: bool,
                max_ratio: float | None = None) -> list[str]:
     max_ratio = max_ratio or MAX_RATIO
-    console(f"dash snapshot {snap}")
+    console(f'dash snapshot "{snap}"')
     time.sleep(1.0)
-    console(f"dash btn {key}")
+    console(f"dash scene {key}")
     time.sleep(SETTLE_S)
 
     # ?deco 0 -> 截图 -> ?deco 1 -> 截图。**必须 finally 恢复**：一旦在

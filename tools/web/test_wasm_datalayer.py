@@ -28,13 +28,41 @@ def _lib_path() -> Path:
 _loaded_lib = None
 _loaded_handle = None
 
+def _find_bash() -> str:
+    if platform.system() == "Windows":
+        for cand in (
+            r"C:\Program Files\Git\bin\bash.exe",
+            r"C:\Program Files\Git\usr\bin\bash.exe",
+        ):
+            if Path(cand).is_file():
+                return cand
+    return "bash"
+
+
+def _needs_rebuild(lib_path: Path) -> bool:
+    if not lib_path.is_file():
+        return True
+    lib_mtime = lib_path.stat().st_mtime
+    root = HERE.parents[1]
+    sources = [
+        root / "main" / "agent_state.c",
+        root / "main" / "agent_state.h",
+        root / "main" / "cjk_font.c",
+        root / "main" / "harness" / "agent_snapshot_apply.c",
+        root / "main" / "harness" / "agent_commands.c",
+        WASM / "wasm_shim.c",
+        WASM / "wasm_api.c",
+    ]
+    return any(p.is_file() and p.stat().st_mtime > lib_mtime for p in sources)
+
+
 def load_lib() -> ctypes.CDLL:
     global _loaded_lib, _loaded_handle
     if _loaded_lib is not None:
         return _loaded_lib
     lib_path = _lib_path()
-    # Build once per test process (dash_init resets full state cleanly)
-    subprocess.run(["bash", (WASM / "build_native.sh").as_posix()], check=True)
+    if _needs_rebuild(lib_path):
+        subprocess.run([_find_bash(), (WASM / "build_native.sh").as_posix()], check=True)
     lib = ctypes.CDLL(str(lib_path))
     _loaded_lib = lib
     if platform.system() == "Windows":
@@ -303,8 +331,8 @@ def test_tokenise_pathological():
     assert tok("dash idle") == (2, ["dash", "idle"])
     # 非引号起始含引号:legacy 模式剥除所有引号
     assert tok('foo"bar"baz') == (1, ["foobarbaz"]), tok('foo"bar"baz')
-    # 引号起始未闭合:取到行尾
-    assert tok('"abc') == (1, ["abc"]), tok('"abc')
+    # 引号起始未闭合: esp-harness v2 console_tokenize.h 严格拒绝未闭合引号 (argc=0)
+    assert tok('"abc') == (0, []), tok('"abc')
     # 引号内含空格保留
     assert tok('"a b c"') == (1, ["a b c"]), tok('"a b c"')
     print("ok test_tokenise_pathological")

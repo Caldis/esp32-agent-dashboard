@@ -5,7 +5,16 @@ ROOT="$(cd "$HERE/../../.." && pwd)"
 OUT="$ROOT/tools/web/static"
 mkdir -p "$OUT"
 
-# 自动激活 emsdk(对已在 PATH 的环境无副作用)
+HARNESS_ROOT="${ESP_HARNESS_ROOT:-$ROOT/../esp-harness}"
+if [ ! -d "$HARNESS_ROOT/components/esp-harness-console" ]; then
+  if [ -d "$ROOT/esp-harness/components/esp-harness-console" ]; then
+    HARNESS_ROOT="$ROOT/esp-harness"
+  else
+    echo "ERROR: cannot find esp-harness components at $HARNESS_ROOT" >&2
+    exit 1
+  fi
+fi
+
 if ! command -v emcc >/dev/null 2>&1; then
   for env in "${EMSDK:+$EMSDK/emsdk_env.sh}" "$HOME/emsdk/emsdk_env.sh" /opt/emsdk/emsdk_env.sh /usr/local/emsdk/emsdk_env.sh /d/Code/emsdk/emsdk_env.sh; do
     [ -n "$env" ] && [ -f "$env" ] && . "$env" >/dev/null 2>&1 && break
@@ -13,18 +22,19 @@ if ! command -v emcc >/dev/null 2>&1; then
 fi
 
 command -v emcc >/dev/null 2>&1 || {
-  echo "ERROR: emcc not found. Install + activate emsdk first:" >&2
-  echo "  git clone https://github.com/emscripten-core/emsdk && ./emsdk/emsdk install latest && ./emsdk/emsdk activate latest" >&2
-  echo "  source ./emsdk/emsdk_env.sh   (or emsdk_env.bat on cmd)" >&2
+  echo "ERROR: emcc not found. Install + activate emsdk first." >&2
   exit 1
 }
 
 emcc -O2 \
-  -I "$HERE/shim_include" -I "$ROOT/main" -I "$ROOT/main/harness" \
-  "$HERE/g7_tokenise.c" \
+  -I "$HERE/shim_include" \
+  -I "$HARNESS_ROOT/components/esp-harness-console/include" \
+  -I "$HARNESS_ROOT/components/esp-harness-util/include" \
+  -I "$ROOT/main" \
+  -I "$ROOT/main/harness" \
   "$ROOT/main/agent_state.c" \
   "$ROOT/main/cjk_font.c" \
-  "$ROOT/main/tiny_json.c" \
+  "$HARNESS_ROOT/components/esp-harness-util/src/tiny_json.c" \
   "$ROOT/main/harness/agent_snapshot_apply.c" \
   "$ROOT/main/harness/agent_commands.c" \
   "$HERE/wasm_shim.c" \

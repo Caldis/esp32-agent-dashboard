@@ -48,6 +48,9 @@ main/ui_bold.ttf
 # is regenerated from it via tools/make_clock_font.py)
 fonts/MPLUSRounded1c-Black.ttf
 
+# Machine-local hardware bindings (COM ports / MACs — never commit)
+hardware.local.json
+
 # Device screenshots — throwaway esp-harness screenshot/verify captures. They
 # pile up in the repo root (default --out) and under .harness/; neither is
 # source. Canonical, curated scene images are committed under docs/img/ (NOT
@@ -63,3 +66,5 @@ fonts/MPLUSRounded1c-Black.ttf
 # so those stay tracked and every other run is throwaway.
 tools/perf/results/*.json
 !tools/perf/results/*baseline*.json
+
+sdkconfig.fragments

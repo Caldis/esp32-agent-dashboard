@@ -20,17 +20,20 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
+import pytest
+
 try:
     import claude_buddy_bridge as cbb
-except Exception as exc:  # esp_harness not importable → skip cleanly
-    print(f"[SKIP] cannot import claude_buddy_bridge ({exc})")
+except Exception as exc:  # esp_harness not importable → skip cleanly via pytest.skip
     cbb = None  # type: ignore
+    _IMPORT_ERR = str(exc)
+else:
+    _IMPORT_ERR = ""
 
 
 def _skip() -> bool:
     if cbb is None:
-        print("[SKIP] bridge import unavailable")
-        return True
+        pytest.skip(f"claude_buddy_bridge import unavailable: {_IMPORT_ERR}")
     return False
 
 
@@ -160,19 +163,25 @@ def test_device_safe_maps_symbols_and_keeps_gb2312():
     if _skip():
         return
     ds = cbb._device_safe
-    # GB2312 hanzi + ASCII survive unchanged.
-    assert ds("中文OK 测试") == "中文OK 测试"
-    # Agent-favourite symbols become ASCII (no more .notdef boxes).
-    assert ds("done ✓") == "done v"
-    assert ds("a → b") == "a -> b"
-    assert ds("• item") == "- item"
-    assert ds("★ star") == "* star"
-    # Emoji and traditional-only hanzi are dropped, not boxed.
-    assert "🔥" not in ds("fire🔥")
-    assert ds("繁體").startswith("繁")     # 繁 is GB2312, 體 is traditional → dropped
-    assert "體" not in ds("繁體")
-    # Kept punctuation from the device subset stays.
-    assert ds("句号。中点·") == "句号。中点·"
+    old_cmap = cbb._FONT_CMAP
+    try:
+        # Pin the GB2312 heuristic contract independent of whichever local zh.ttf subset is on disk.
+        cbb._FONT_CMAP = None
+        # GB2312 hanzi + ASCII survive unchanged.
+        assert ds("中文OK 测试") == "中文OK 测试"
+        # Agent-favourite symbols become ASCII (no more .notdef boxes).
+        assert ds("done ✓") == "done v"
+        assert ds("a → b") == "a -> b"
+        assert ds("• item") == "- item"
+        assert ds("★ star") == "* star"
+        # Emoji and traditional-only hanzi are dropped, not boxed.
+        assert "🔥" not in ds("fire🔥")
+        assert ds("繁體").startswith("繁")     # 繁 is GB2312, 體 is traditional → dropped
+        assert "體" not in ds("繁體")
+        # Kept punctuation from the device subset stays.
+        assert ds("句号。中点·") == "句号。中点·"
+    finally:
+        cbb._FONT_CMAP = old_cmap
 
 
 def test_device_safe_fullwidth_punct_to_ascii():

@@ -28,7 +28,7 @@
 #include "cjk_font.h"   /* cjk_utf8_lcpy */
 #include "ui_type.h"
 #include "scene_trans.h"
-#include "anim/apple_ease.h"
+#include "harness/apple_ease.h"
 
 #include <stdio.h>
 #include <string.h>

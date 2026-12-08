@@ -71,7 +71,7 @@
 
 #include "ui_deco.h"
 #include "ui_screen.h"
-#include "ui_motion.h"
+#include "harness/ui_motion.h"
 #include "theme.h"
 #include "agent_state.h"
 

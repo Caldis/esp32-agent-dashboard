@@ -1,4 +1,4 @@
-<#
+﻿<#
 .SYNOPSIS
   Run a command with exclusive ownership of the device serial port.
 
@@ -39,12 +39,33 @@ param(
     [Parameter(Mandatory = $true, Position = 0)]
     [scriptblock] $Command,
     [int]  $TimeoutMin = 30,
-    [switch] $NoBridge
+    [switch] $NoBridge,
+    [string] $Port = ""
 )
 
 $ErrorActionPreference = 'Stop'
 $repo  = Split-Path -Parent $PSScriptRoot
 $state = Join-Path $env:TEMP 'claude_buddy_hook_state.json'
+
+if (-not $Port) {
+    $hlPath = Join-Path $repo 'hardware.local.json'
+    if (Test-Path $hlPath) {
+        try {
+            $hl = Get-Content $hlPath -Raw | ConvertFrom-Json
+            $def = $hl.default_board
+            if ($def -and $hl.boards.$def.port) { $Port = $hl.boards.$def.port }
+        } catch {}
+    }
+}
+if (-not $Port) {
+    $hjPath = Join-Path $repo 'harness.json'
+    if (Test-Path $hjPath) {
+        try {
+            $hj = Get-Content $hjPath -Raw | ConvertFrom-Json
+            if ($hj.port) { $Port = $hj.port }
+        } catch {}
+    }
+}
 
 function Stop-Bridge {
     $procs = Get-CimInstance Win32_Process -Filter "Name = 'python.exe' OR Name = 'pythonw.exe'" |
@@ -68,11 +89,11 @@ try {
 finally {
     Remove-Item $state -ErrorAction SilentlyContinue
     Remove-Item Env:\CLAUDE_BUDDY_AUTOSTART -ErrorAction SilentlyContinue
-    if (-not $NoBridge) {
+    if (-not $NoBridge -and $Port) {
         Start-Process -FilePath python `
             -ArgumentList 'tools/claude_buddy_bridge.py', 'serve', `
-                          '--port-kind', 'serial', '--port', 'COM9' `
+                          '--port-kind', 'serial', '--port', $Port `
             -WorkingDirectory $repo -WindowStyle Hidden
-        Write-Host "with_port: bridge restarted"
+        Write-Host "with_port: bridge restarted on $Port"
     }
 }

@@ -20,6 +20,8 @@ import threading
 import time
 from dataclasses import dataclass, field
 
+from esp_harness.core.parser import tokenise_console_line
+
 
 @dataclass
 class DeviceState:
@@ -220,64 +222,8 @@ class MockDeviceV1:
 
     @staticmethod
     def _tokenise(line: str) -> list[str]:
-        """G-7 tokeniser (esp-harness@664b14e):
-        - Token starting with `"` is quote-leading: strip the leading `"`,
-          accumulate every char (including inner `"` and inner whitespace)
-          until the LAST `"` of the line that is immediately followed by
-          whitespace or end-of-line. That closes the token.
-        - Token NOT starting with `"` uses legacy toggle-on-any-quote
-          (whitespace inside `"..."` is part of the token, all `"` are
-          stripped).
-        """
-        argv: list[str] = []
-        n = len(line)
-        i = 0
-        while i < n:
-            while i < n and line[i].isspace():
-                i += 1
-            if i >= n:
-                break
-            if line[i] == '"':
-                # Quote-leading token: find the closing `"` followed by ws/EOL.
-                # Backslash-aware: an escaped quote (\") is NOT a close — copy
-                # it verbatim (the JSON layer decodes it). Matches the device
-                # tokeniser (console_protocol.c) and tiny_json/skip_value.
-                i += 1  # drop leading "
-                start = i
-                close = -1
-                j = i
-                while j < n:
-                    if line[j] == '\\':
-                        j += 2
-                        continue
-                    if line[j] == '"':
-                        if j + 1 == n or line[j + 1].isspace():
-                            close = j
-                            break
-                    j += 1
-                if close == -1:
-                    # No matching close — take everything to EOL
-                    argv.append(line[start:n])
-                    i = n
-                else:
-                    argv.append(line[start:close])
-                    i = close + 1
-            else:
-                # Legacy mode
-                in_quote = False
-                cur: list[str] = []
-                while i < n:
-                    ch = line[i]
-                    if not in_quote and ch.isspace():
-                        break
-                    if ch == '"':
-                        in_quote = not in_quote
-                        i += 1
-                        continue
-                    cur.append(ch)
-                    i += 1
-                argv.append("".join(cur))
-        return argv
+        """Delegate to esp-harness's canonical single-source G-7 tokenizer."""
+        return tokenise_console_line(line)
 
     def _offer_prompt(self, prompt: dict, send) -> None:
         """A prompt arrived. Either hand it to the on_prompt callback (manual

@@ -17,7 +17,10 @@ import sys
 import time
 from pathlib import Path
 
-import serial
+from esp_harness.core.config import load_config
+from esp_harness.core.console_session import ConsoleSession
+from esp_harness.core.measurement_guard import MeasurementGuard
+from esp_harness.core.ports import resolve_port
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
@@ -26,50 +29,14 @@ sys.path.insert(0, str(ROOT / "tools"))
 from tools.telemetry import TelemetryHub
 
 
-class DeviceConsole:
-    def __init__(self, port: str, baud: int = 115200):
-        # ESP32-S3 USB-Serial/JTAG resets if DTR/RTS are asserted on open!
-        self.ser = serial.Serial()
-        self.ser.port = port
-        self.ser.baudrate = baud
-        self.ser.timeout = 0.15
-        self.ser.dtr = False
-        self.ser.rts = False
-        self.ser.open()
-        time.sleep(0.1)
-        self.ser.reset_input_buffer()
-
-    def close(self) -> None:
-        try:
-            self.ser.close()
-        except Exception:
-            pass
-
-    def send(self, line: str, timeout: float = 4.0) -> str:
-        self.ser.write((line + "\n").encode("utf-8"))
-        self.ser.flush()
-        deadline = time.monotonic() + timeout
-        buf = bytearray()
-        while time.monotonic() < deadline:
-            chunk = self.ser.read(4096)
-            if chunk:
-                buf.extend(chunk)
-                while b"\n" in buf:
-                    raw, _, rest = buf.partition(b"\n")
-                    buf = bytearray(rest)
-                    txt = raw.decode("utf-8", errors="replace").strip()
-                    if "OK:" in txt:
-                        return txt[txt.index("OK:") + 3:].strip()
-                    if "ERR:" in txt:
-                        raise RuntimeError(f"device ERR for `{line[:80]}`: {txt}")
-        raise TimeoutError(f"no OK/ERR within {timeout}s for `{line[:80]}`")
+def _send(sess: ConsoleSession, line: str, timeout: float = 4.0) -> str:
+    resp = sess.send(line, timeout=timeout)
+    if not resp.ok:
+        raise RuntimeError(f"device ERR/timeout for `{line[:80]}`: {resp.text or resp.raw[:120]}")
+    return resp.text
 
 
-def _send(sess: DeviceConsole, line: str, timeout: float = 4.0) -> str:
-    return sess.send(line, timeout=timeout)
-
-
-def _push_json(sess: DeviceConsole, subcmd: str, obj: dict) -> str:
+def _push_json(sess: ConsoleSession, subcmd: str, obj: dict) -> str:
     # Matches DevicePusher.push(): outer double-quotes without escaping inner quotes (G-7 mode)
     raw = json.dumps(obj, separators=(",", ":"), ensure_ascii=False)
     return _send(sess, f'dash {subcmd} "{raw}"')
@@ -88,14 +55,26 @@ def _capture(port: str, out_path: Path) -> None:
 
 def main() -> int:
     ap = argparse.ArgumentParser()
-    ap.add_argument("--port", default="COM9")
+    ap.add_argument("--port", default=None, help="Serial port (default: hardware.local.json / harness.json / auto)")
     ap.add_argument("--out-dir", type=Path, default=ROOT / ".harness")
     ap.add_argument("--skip-screenshots", action="store_true")
     args = ap.parse_args()
 
+    cfg = load_config(ROOT)
+    port, pcode = resolve_port(
+        args.port,
+        config_port=cfg.port if cfg and cfg.port else None,
+        board=cfg.board if cfg and cfg.board else None,
+        project_dir=ROOT,
+    )
+    if port is None:
+        raise RuntimeError(f"Cannot resolve device serial port (code={pcode}); pass --port or create hardware.local.json")
+    args.port = port
+
     out_dir: Path = args.out_dir
     out_dir.mkdir(parents=True, exist_ok=True)
     report: dict = {"port": args.port, "checks": {}, "screenshots": []}
+    guard = MeasurementGuard()
 
     # Collect real host telemetry once
     hub = TelemetryHub()
@@ -112,16 +91,11 @@ def main() -> int:
     }
 
     def run_cmd_batch(fn):
-        sess = DeviceConsole(args.port)
-        try:
-            try:
-                sess.send("?stat", timeout=1.5)
-            except Exception:
-                pass
-            return fn(sess)
-        finally:
-            sess.close()
-            time.sleep(0.25)
+        with ConsoleSession(args.port, settle_ms=100) as sess:
+            sess.wait_ready(timeout=4.0)
+            res = fn(sess)
+        time.sleep(0.25)
+        return res
 
     def snap_and_capture(name: str, setup_fn):
         run_cmd_batch(setup_fn)
@@ -240,11 +214,9 @@ def main() -> int:
         report["checks"]["end_stat"] = end_stat
         print(f"[verify_v8] ?perf (idle) -> {perf_txt}", flush=True)
         # Verify device NEVER rebooted during the entire verification run
-        t0 = json.loads(stat_txt)["uptime_ms"]
-        t1 = json.loads(end_stat)["uptime_ms"]
-        report["checks"]["no_reboot"] = (t1 > t0)
-        if t1 <= t0:
-            raise RuntimeError(f"device rebooted during verify! uptime {t0} -> {t1}")
+        guard.observe(json.loads(stat_txt), label="start")
+        guard.observe(json.loads(end_stat), label="end")
+        report["checks"]["no_reboot"] = guard.summary()["ok"]
 
     finally:
         # Clean synthetic snapshot so device returns cleanly to dashboard

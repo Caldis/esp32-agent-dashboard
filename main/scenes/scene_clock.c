@@ -41,8 +41,8 @@
 #include "status_bar.h"
 #include "cjk_font.h"
 #include "ui_type.h"
-#include "anim/apple_ease.h"
-#include "anim/spring.h"
+#include "harness/apple_ease.h"
+#include "harness/spring.h"
 #include "scene_trans.h"
 
 #include <stdio.h>
